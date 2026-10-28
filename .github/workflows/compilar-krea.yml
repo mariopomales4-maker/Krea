@@ -1,0 +1,140 @@
+# Compila Krea para Windows en los servidores de GitHub (Windows Server, x64) y entrega un ZIP descargable.
+# No necesitas usar ninguna terminal: este archivo lo ejecuta GitHub automáticamente cuando subes los archivos
+# (o al pulsar "Run workflow" en la pestaña Actions).
+name: Compilar Krea para Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Compilar y probar Krea.exe
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"   # sin certificado de firma
+      npm_config_fund: "false"
+      npm_config_audit: "false"
+
+    steps:
+      - name: Descargar los archivos del repositorio
+        uses: actions/checkout@v4
+
+      - name: Preparar el código de Krea
+        run: |
+          # Admite el código dentro de krea-codigo.zip (recomendado) o directamente en el repositorio.
+          if (Test-Path "krea-codigo.zip") {
+            Expand-Archive -Path "krea-codigo.zip" -DestinationPath "_codigo" -Force
+            $pkg = Get-ChildItem "_codigo" -Recurse -Filter package.json -Depth 2 | Where-Object { $_.FullName -notmatch "node_modules" } | Select-Object -First 1
+            $dir = $pkg.Directory.FullName
+          } else {
+            $dir = (Get-Location).Path
+          }
+          if (-not (Test-Path (Join-Path $dir "package.json"))) { throw "No se encontró el código de Krea (falta package.json)." }
+          "KREA_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Código de Krea en: $dir"
+
+      - name: Preparar Node.js (solo para compilar; Krea.exe no lo necesita)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Instalar dependencias (Electron, SQLite, FFmpeg para Windows)
+        working-directory: ${{ env.KREA_DIR }}
+        run: npm install
+
+      - name: Pruebas automáticas
+        id: pruebas
+        continue-on-error: true
+        working-directory: ${{ env.KREA_DIR }}
+        run: npm test
+
+      - name: Verificación de tipos
+        id: tipos
+        continue-on-error: true
+        working-directory: ${{ env.KREA_DIR }}
+        run: npm run typecheck
+
+      - name: Compilar Krea.exe y el instalador
+        working-directory: ${{ env.KREA_DIR }}
+        run: |
+          npm run build:main
+          npm run build:renderer
+          npx electron-builder --win --x64 --publish never
+          Get-ChildItem release
+
+      - name: Autoprueba de Krea.exe (versión portable, sin herramientas de desarrollo en el PATH)
+        timeout-minutes: 10
+        working-directory: ${{ env.KREA_DIR }}
+        run: |
+          $exe = Resolve-Path "release\win-unpacked\Krea.exe"
+          $report = Join-Path $env:RUNNER_TEMP "autoprueba-portable.json"
+          # PATH mínimo de Windows: así Krea no puede apoyarse en Node, Python ni FFmpeg del sistema.
+          $env:PATH = "C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem"
+          $p = Start-Process -FilePath $exe -ArgumentList "--krea-selftest=$report" -PassThru -Wait
+          if (-not (Test-Path $report)) { throw "Krea.exe no generó el informe de autoprueba (código $($p.ExitCode))." }
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          $r.checks | ForEach-Object { "{0}  {1}  {2}" -f ($(if ($_.ok) { "OK " } else { "FALLO" })), $_.name, $_.detail }
+          if ($p.ExitCode -ne 0 -or -not $r.ok) { throw "La autoprueba de Krea.exe falló." }
+
+      - name: Instalar con el instalador (modo silencioso) y probar la copia instalada
+        timeout-minutes: 10
+        working-directory: ${{ env.KREA_DIR }}
+        run: |
+          $installer = Get-ChildItem "release" -Filter "Instalar Krea*.exe" | Select-Object -First 1
+          if (-not $installer) { throw "No se generó el instalador." }
+          $target = Join-Path $env:RUNNER_TEMP "KreaInstalada"
+          Start-Process -FilePath $installer.FullName -ArgumentList "/S", "/D=$target" -Wait
+          $exe = Join-Path $target "Krea.exe"
+          if (-not (Test-Path $exe)) { throw "El instalador no dejó Krea.exe en $target" }
+          $report = Join-Path $env:RUNNER_TEMP "autoprueba-instalada.json"
+          $env:PATH = "C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem"
+          $p = Start-Process -FilePath $exe -ArgumentList "--krea-selftest=$report" -PassThru -Wait
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          $r.checks | ForEach-Object { "{0}  {1}  {2}" -f ($(if ($_.ok) { "OK " } else { "FALLO" })), $_.name, $_.detail }
+          if ($p.ExitCode -ne 0 -or -not $r.ok) { throw "La autoprueba de la copia instalada falló." }
+
+      - name: Preparar el paquete descargable
+        working-directory: ${{ env.KREA_DIR }}
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE "Krea para Windows"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item (Get-ChildItem "release" -Filter "Instalar Krea*.exe" | Select-Object -First 1).FullName $out
+          Copy-Item "release\win-unpacked" (Join-Path $out "Krea sin instalar") -Recurse
+          Copy-Item "build\icon.ico" (Join-Path $out "Krea.ico")
+          Copy-Item "entrega\LEEME - Cómo usar Krea.txt" $out
+          New-Item -ItemType Directory -Force -Path (Join-Path $out "Informes de prueba") | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP "autoprueba-*.json") (Join-Path $out "Informes de prueba")
+          $resumen = @(
+            "Compilado: $(Get-Date -Format 'yyyy-MM-dd HH:mm') (UTC)",
+            "Sistema de compilación: $([System.Environment]::OSVersion.VersionString)",
+            "Pruebas automáticas del código: ${{ steps.pruebas.outcome }}",
+            "Verificación de tipos: ${{ steps.tipos.outcome }}",
+            "Autoprueba de Krea.exe (portable): superada",
+            "Autoprueba de Krea.exe (instalada): superada"
+          )
+          $resumen | Out-File (Join-Path $out "Informes de prueba\resumen.txt") -Encoding utf8
+          Get-ChildItem $out
+
+      - name: Publicar el ZIP para descargar
+        uses: actions/upload-artifact@v4
+        with:
+          name: Krea-para-Windows
+          path: Krea para Windows/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Guardar informes si algo falló
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Informes-de-error
+          path: ${{ runner.temp }}/autoprueba-*.json
+          if-no-files-found: ignore
