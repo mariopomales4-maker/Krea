@@ -1,6 +1,7 @@
 # Compila Krea para Windows en los servidores de GitHub y entrega un ZIP descargable.
 # No necesitas ninguna terminal: se ejecuta solo al subir los archivos (o con "Run workflow" en la pestaña Actions).
-# El ZIP final solo se publica si pasan (1) la autoprueba del .exe y (2) la prueba de ACTUALIZACIÓN desde Krea 1.0.0.
+# El ZIP final solo se publica si pasan (1) la autoprueba del .exe y (2) la prueba de ACTUALIZACIÓN desde la versión anterior
+# (krea-codigo-anterior.zip; si no está, krea-codigo-1.0.0.zip).
 name: Compilar Krea para Windows
 
 on:
@@ -22,7 +23,7 @@ jobs:
     timeout-minutes: 75
     defaults: { run: { shell: pwsh } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Preparar el código de Krea
         run: |
@@ -37,7 +38,7 @@ jobs:
           "KREA_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Krea $v en $dir"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
 
       - name: Instalar dependencias (Electron, SQLite, FFmpeg para Windows)
@@ -48,13 +49,40 @@ jobs:
         id: pruebas
         continue-on-error: true
         working-directory: ${{ env.KREA_DIR }}
-        run: npm test
+        run: |
+          # Cada prueba fallida aparece como aviso con su nombre y el motivo (visible en la página de la ejecución).
+          $log = Join-Path $env:RUNNER_TEMP "pruebas.log"
+          npm test 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          $lines = Get-Content $log
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*not ok \d+ - (.+)$') {
+              $name = $Matches[1]
+              $why = ($lines[($i+1)..([Math]::Min($i+25, $lines.Count-1))] | Where-Object { $_ -match "error:|expected|actual|Error" } | Select-Object -First 3) -join ' | '
+              Write-Host "::error title=Prueba fallida::$name — $why"
+            }
+          }
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP "informes") | Out-Null
+          Copy-Item $log (Join-Path $env:RUNNER_TEMP "informes\pruebas.log")
+          exit $code
 
-      - name: Verificación de tipos
+      - name: Verificación de tipos (proceso principal)
         id: tipos
         continue-on-error: true
         working-directory: ${{ env.KREA_DIR }}
-        run: npm run typecheck
+        run: |
+          $out = npx tsc -p tsconfig.node.json --noEmit 2>&1
+          $out | ForEach-Object { if ($_ -match '^(.+)\((\d+),(\d+)\): error (TS\d+): (.+)$') { Write-Host "::error file=$($Matches[1]),line=$($Matches[2]),col=$($Matches[3]),title=Tipos $($Matches[4]) en $($Matches[1]) línea $($Matches[2])::$($Matches[5])" } else { $_ } }
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Verificación de tipos (interfaz)
+        id: tiposweb
+        continue-on-error: true
+        working-directory: ${{ env.KREA_DIR }}
+        run: |
+          $out = npx tsc -p tsconfig.web.json --noEmit 2>&1
+          $out | ForEach-Object { if ($_ -match '^(.+)\((\d+),(\d+)\): error (TS\d+): (.+)$') { Write-Host "::error file=$($Matches[1]),line=$($Matches[2]),col=$($Matches[3]),title=Tipos $($Matches[4]) en $($Matches[1]) línea $($Matches[2])::$($Matches[5])" } else { $_ } }
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Compilar Krea.exe y el instalador
         working-directory: ${{ env.KREA_DIR }}
@@ -102,7 +130,8 @@ jobs:
             "Krea ${{ env.KREA_VERSION }} · compilado $(Get-Date -Format 'yyyy-MM-dd HH:mm') (UTC)",
             "Sistema: $([System.Environment]::OSVersion.VersionString)",
             "Pruebas automáticas del código: ${{ steps.pruebas.outcome }}",
-            "Verificación de tipos: ${{ steps.tipos.outcome }}",
+            "Verificación de tipos (proceso principal): ${{ steps.tipos.outcome }}",
+            "Verificación de tipos (interfaz): ${{ steps.tiposweb.outcome }}",
             "Autoprueba de Krea.exe (portable): superada",
             "Instalación limpia + autoprueba: superada"
           ) | Out-File (Join-Path $env:RUNNER_TEMP "informes\resumen-compilacion.txt") -Encoding utf8
@@ -129,26 +158,27 @@ jobs:
           if-no-files-found: ignore
 
   actualizacion:
-    name: 2 · Probar la actualización desde Krea 1.0.0
+    name: 2 · Probar la actualización desde la versión anterior
     needs: compilar
     runs-on: windows-latest
     timeout-minutes: 75
     defaults: { run: { shell: pwsh } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Comprobar que está el código de la versión anterior
-        id: hay10
         run: |
-          if (Test-Path "krea-codigo-1.0.0.zip") { "ok=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8 }
-          else { throw "Falta krea-codigo-1.0.0.zip: sin él no se puede probar la actualización real." }
+          $prev = @("krea-codigo-anterior.zip", "krea-codigo-1.0.0.zip") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $prev) { throw "Falta krea-codigo-anterior.zip: sin él no se puede probar la actualización real." }
+          "PREV_ZIP=$prev" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Versión anterior: $prev"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
 
-      - name: Compilar el instalador de Krea 1.0.0 (la versión que ya tienen tus amigos)
+      - name: Compilar el instalador de la versión anterior (la que ya tienen tus amigos)
         run: |
-          Expand-Archive -Path "krea-codigo-1.0.0.zip" -DestinationPath "_v10" -Force
+          Expand-Archive -Path $env:PREV_ZIP -DestinationPath "_v10" -Force
           $d = (Get-ChildItem "_v10" -Recurse -Filter package.json -Depth 2 | Where-Object { $_.FullName -notmatch "node_modules" } | Select-Object -First 1).Directory.FullName
           "V10_DIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Push-Location $d
@@ -158,24 +188,27 @@ jobs:
           npx electron-builder --win nsis --x64 --publish never
           Pop-Location
           Get-ChildItem (Join-Path $d "release")
+          $pv = (Get-Content (Join-Path $d "package.json") -Raw | ConvertFrom-Json).version
+          "PREV_VERSION=$pv" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Versión anterior compilada: $pv"
 
-      - name: Descargar Krea 1.1 compilado en la fase 1
+      - name: Descargar la versión nueva compilada en la fase 1
         uses: actions/download-artifact@v4
         with: { name: compilado, path: _v11 }
 
-      - name: Preparar el código 1.1 (solo para el script que crea la biblioteca de prueba)
+      - name: Preparar el código nuevo (solo para el script que crea la biblioteca de prueba)
         run: |
           Expand-Archive -Path "krea-codigo.zip" -DestinationPath "_src11" -Force
           $d = (Get-ChildItem "_src11" -Recurse -Filter package.json -Depth 2 | Where-Object { $_.FullName -notmatch "node_modules" } | Select-Object -First 1).Directory.FullName
           "SRC11_DIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Instalar Krea 1.0.0
+      - name: Instalar la versión anterior
         timeout-minutes: 5
         run: |
           $i = Get-ChildItem (Join-Path $env:V10_DIR "release") -Filter "Instalar Krea*.exe" | Select-Object -First 1
           Start-Process -FilePath $i.FullName -ArgumentList "/S" -Wait
           $exe = Join-Path $env:LOCALAPPDATA "Programs\Krea\Krea.exe"
-          if (-not (Test-Path $exe)) { throw "Krea 1.0.0 no se instaló en $exe" }
+          if (-not (Test-Path $exe)) { throw "Krea $env:PREV_VERSION no se instaló en $exe" }
           "KREA_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           (Get-Item $exe).VersionInfo | Format-List ProductVersion, FileVersion
 
@@ -188,19 +221,19 @@ jobs:
           $env:NODE_PATH = Join-Path $env:V10_DIR "node_modules"
           node (Join-Path $env:V10_DIR "node_modules\tsx\dist\cli.mjs") (Join-Path $env:SRC11_DIR "scripts\seed-legacy-library.ts") $ud $media (Join-Path $env:RUNNER_TEMP "informes\esperado.json")
 
-      - name: Abrir y cerrar Krea 1.0.0 con esa biblioteca
+      - name: Abrir y cerrar la versión anterior con esa biblioteca (la actualiza a su formato, como en casa)
         timeout-minutes: 3
         run: |
           $p = Start-Process -FilePath $env:KREA_EXE -PassThru
           Start-Sleep -Seconds 25
-          if ($p.HasExited) { throw "Krea 1.0.0 se cerró solo (código $($p.ExitCode))." }
+          if ($p.HasExited) { throw "Krea $env:PREV_VERSION se cerró sola (código $($p.ExitCode))." }
           $null = $p.CloseMainWindow()
           if (-not $p.WaitForExit(30000)) { Stop-Process -Id $p.Id -Force; Write-Host "Cierre forzado" }
           Get-Process Krea -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep -Seconds 2
           Get-ChildItem (Join-Path $env:APPDATA "Krea")
 
-      - name: Instalar Krea 1.1 ENCIMA de la 1.0.0 (como harán tus amigos)
+      - name: Instalar la versión nueva ENCIMA de la anterior (como harán tus amigos)
         timeout-minutes: 5
         run: |
           $i = Get-ChildItem "_v11" -Recurse -Filter "Instalar Krea*.exe" | Select-Object -First 1
@@ -208,7 +241,9 @@ jobs:
           $entries = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | Get-ItemProperty | Where-Object { $_.DisplayName -like "Krea*" }
           $entries | Format-Table DisplayName, DisplayVersion
           if (@($entries).Count -ne 1) { throw "Debe quedar UNA sola instalación de Krea y hay $(@($entries).Count)." }
-          if (@($entries)[0].DisplayVersion -notlike "1.1*") { throw "La versión instalada no es la 1.1." }
+          $newVersion = (Get-Content (Join-Path $env:SRC11_DIR "package.json") -Raw | ConvertFrom-Json).version
+          if (@($entries)[0].DisplayVersion -ne $newVersion) { throw "La versión instalada es $(@($entries)[0].DisplayVersion) y debía ser $newVersion." }
+          "KREA_EXPECTED_VERSION=$newVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           (Get-Item $env:KREA_EXE).VersionInfo | Format-List ProductVersion
 
       - name: Verificar la biblioteca tras actualizar (primera apertura)
@@ -266,7 +301,7 @@ jobs:
           Get-ChildItem "c" -Recurse -Filter "*.txt" | Where-Object { $_.Directory.Name -eq "entrega" } | ForEach-Object { Copy-Item $_.FullName $out }
           Get-ChildItem "c" -Recurse -Include "*.json", "resumen-*.txt" | Where-Object { $_.Directory.Name -eq "informes" } | ForEach-Object { Copy-Item $_.FullName "$out\Informes de prueba" }
           Get-ChildItem "u" -Filter "*.json" | Where-Object { $_.Name -ne "esperado.json" } | ForEach-Object { Copy-Item $_.FullName "$out\Informes de prueba" }
-          "Prueba de actualización desde Krea 1.0.0 en Windows: superada" | Out-File "$out\Informes de prueba\resumen-actualizacion.txt" -Encoding utf8
+          "Prueba de actualización desde la versión anterior en Windows: superada" | Out-File "$out\Informes de prueba\resumen-actualizacion.txt" -Encoding utf8
           Get-ChildItem $out
       - name: Publicar el ZIP para descargar
         uses: actions/upload-artifact@v4
