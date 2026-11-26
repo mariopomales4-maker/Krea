@@ -1,4 +1,5 @@
-# Compila Krea para Windows en los servidores de GitHub y entrega un ZIP descargable.
+# Compila Krea para Windows en los servidores de GitHub y lo publica en "Releases" del repositorio.
+# (No usa el almacenamiento de "artefactos" de GitHub, que tiene un límite pequeño y se llenaba.)
 # No necesitas ninguna terminal: se ejecuta solo al subir los archivos (o con "Run workflow" en la pestaña Actions).
 # El ZIP final solo se publica si pasan (1) la autoprueba del .exe y (2) la prueba de ACTUALIZACIÓN desde la versión anterior
 # (krea-codigo-anterior.zip; si no está, krea-codigo-1.0.0.zip).
@@ -9,7 +10,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write  # para publicar el instalador en "Releases" del repositorio
+  actions: write   # para borrar artefactos viejos de este repositorio (liberar el espacio que se llenó)
 
 env:
   CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -18,12 +20,24 @@ env:
 
 jobs:
   compilar:
-    name: 1 · Compilar y probar Krea.exe
+    name: Compilar, probar y publicar Krea
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 150
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@v5
+
+      # GitHub da un espacio limitado para artefactos. Se borran los de compilaciones ANTERIORES de este repositorio
+      # (ya descargados) para que no se llene. Nunca toca el código ni nada fuera de los artefactos.
+      - name: Liberar espacio (borrar artefactos de compilaciones anteriores)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ids = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts?per_page=100" --paginate --jq ".artifacts[] | select(.workflow_run.id != $env:GITHUB_RUN_ID) | .id"
+          $n = 0
+          foreach ($id in $ids) { if ($id) { gh api -X DELETE "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$id" | Out-Null; $n++ } }
+          Write-Host "Artefactos antiguos borrados: $n"
 
       - name: Preparar el código de Krea
         run: |
@@ -123,6 +137,13 @@ jobs:
           # Se desinstala para dejar el equipo limpio
           $un = Join-Path $target "Uninstall Krea.exe"
           if (Test-Path $un) { Start-Process -FilePath $un -ArgumentList "/S" -Wait }
+          # El desinstalador de NSIS sigue trabajando en segundo plano: se espera a que termine de verdad
+          for ($i = 0; $i -lt 60; $i++) {
+            $left = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | Get-ItemProperty | Where-Object { $_.DisplayName -like "Krea*" }
+            if (-not $left -and -not (Test-Path $exe)) { break }
+            Start-Sleep -Seconds 1
+          }
+          Get-Process Krea, "Un_A", "Au_" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
       - name: Resumen de pruebas
         run: |
@@ -136,45 +157,13 @@ jobs:
             "Instalación limpia + autoprueba: superada"
           ) | Out-File (Join-Path $env:RUNNER_TEMP "informes\resumen-compilacion.txt") -Encoding utf8
 
-      - name: Guardar lo compilado para las siguientes fases
-        uses: actions/upload-artifact@v4
-        with:
-          name: compilado
-          retention-days: 2
-          if-no-files-found: error
-          path: |
-            ${{ env.KREA_DIR }}/release/win-unpacked/
-            ${{ env.KREA_DIR }}/release/Instalar Krea*.exe
-            ${{ env.KREA_DIR }}/build/icon.ico
-            ${{ env.KREA_DIR }}/entrega/
-            ${{ runner.temp }}/informes/
-
-      - name: Guardar informes si algo falló
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Informes-de-error-compilacion
-          path: ${{ runner.temp }}/informes/
-          if-no-files-found: ignore
-
-  actualizacion:
-    name: 2 · Probar la actualización desde la versión anterior
-    needs: compilar
-    runs-on: windows-latest
-    timeout-minutes: 75
-    defaults: { run: { shell: pwsh } }
-    steps:
-      - uses: actions/checkout@v5
-
+      # ---------- Prueba de actualización desde la versión anterior (como harán tus amigos) ----------
       - name: Comprobar que está el código de la versión anterior
         run: |
           $prev = @("krea-codigo-anterior.zip", "krea-codigo-1.0.0.zip") | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $prev) { throw "Falta krea-codigo-anterior.zip: sin él no se puede probar la actualización real." }
           "PREV_ZIP=$prev" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Versión anterior: $prev"
-
-      - uses: actions/setup-node@v5
-        with: { node-version: 22 }
 
       - name: Compilar el instalador de la versión anterior (la que ya tienen tus amigos)
         run: |
@@ -192,15 +181,9 @@ jobs:
           "PREV_VERSION=$pv" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Versión anterior compilada: $pv"
 
-      - name: Descargar la versión nueva compilada en la fase 1
-        uses: actions/download-artifact@v4
-        with: { name: compilado, path: _v11 }
-
       - name: Preparar el código nuevo (solo para el script que crea la biblioteca de prueba)
         run: |
-          Expand-Archive -Path "krea-codigo.zip" -DestinationPath "_src11" -Force
-          $d = (Get-ChildItem "_src11" -Recurse -Filter package.json -Depth 2 | Where-Object { $_.FullName -notmatch "node_modules" } | Select-Object -First 1).Directory.FullName
-          "SRC11_DIR=$d" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SRC11_DIR=$env:KREA_DIR" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Instalar la versión anterior
         timeout-minutes: 5
@@ -236,7 +219,7 @@ jobs:
       - name: Instalar la versión nueva ENCIMA de la anterior (como harán tus amigos)
         timeout-minutes: 5
         run: |
-          $i = Get-ChildItem "_v11" -Recurse -Filter "Instalar Krea*.exe" | Select-Object -First 1
+          $i = Get-ChildItem (Join-Path $env:KREA_DIR "release") -Filter "Instalar Krea*.exe" | Select-Object -First 1
           Start-Process -FilePath $i.FullName -ArgumentList "/S" -Wait
           $entries = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | Get-ItemProperty | Where-Object { $_.DisplayName -like "Krea*" }
           $entries | Format-Table DisplayName, DisplayVersion
@@ -270,43 +253,41 @@ jobs:
           if ($p.ExitCode -ne 0 -or -not $r.ok) { throw "La segunda apertura no conservó la biblioteca." }
           Get-ChildItem (Join-Path $env:APPDATA "Krea\Copias antes de actualizar")
 
-      - name: Guardar informes de la prueba de actualización
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: informes-actualizacion
-          retention-days: 30
-          path: ${{ runner.temp }}/informes/
-          if-no-files-found: ignore
-
-  empaquetar:
-    name: 3 · Preparar el ZIP para compartir
-    needs: [compilar, actualizacion]
-    runs-on: windows-latest
-    defaults: { run: { shell: pwsh } }
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: compilado, path: c }
-      - uses: actions/download-artifact@v4
-        with: { name: informes-actualizacion, path: u }
-      - name: Montar "Krea para Windows"
+      - name: Preparar "Krea para Windows" y publicarlo en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $out = "Krea para Windows"
+          $fallos = @(
+            @("Pruebas automáticas", "${{ steps.pruebas.outcome }}"),
+            @("Tipos (proceso principal)", "${{ steps.tipos.outcome }}"),
+            @("Tipos (interfaz)", "${{ steps.tiposweb.outcome }}")
+          ) | Where-Object { $_[1] -ne "success" } | ForEach-Object { $_[0] }
+          if ($fallos) { throw "No se publica: fallaron $($fallos -join ', ') (mira los avisos de arriba)." }
+          $out = Join-Path $env:RUNNER_TEMP "Krea para Windows"
           New-Item -ItemType Directory -Force -Path "$out\Informes de prueba" | Out-Null
-          $inst = Get-ChildItem "c" -Recurse -Filter "Instalar Krea*.exe" | Select-Object -First 1
+          $rel = Join-Path $env:KREA_DIR "release"
+          $inst = Get-ChildItem $rel -Filter "Instalar Krea*.exe" | Select-Object -First 1
           Copy-Item $inst.FullName $out
-          $unpacked = Get-ChildItem "c" -Recurse -Directory -Filter "win-unpacked" | Select-Object -First 1
-          Copy-Item $unpacked.FullName "$out\Krea sin instalar" -Recurse
-          Copy-Item (Get-ChildItem "c" -Recurse -Filter "icon.ico" | Select-Object -First 1).FullName "$out\Krea.ico"
-          Get-ChildItem "c" -Recurse -Filter "*.txt" | Where-Object { $_.Directory.Name -eq "entrega" } | ForEach-Object { Copy-Item $_.FullName $out }
-          Get-ChildItem "c" -Recurse -Include "*.json", "resumen-*.txt" | Where-Object { $_.Directory.Name -eq "informes" } | ForEach-Object { Copy-Item $_.FullName "$out\Informes de prueba" }
-          Get-ChildItem "u" -Filter "*.json" | Where-Object { $_.Name -ne "esperado.json" } | ForEach-Object { Copy-Item $_.FullName "$out\Informes de prueba" }
+          Copy-Item (Join-Path $rel "win-unpacked") "$out\Krea sin instalar" -Recurse
+          Copy-Item (Join-Path $env:KREA_DIR "build\icon.ico") "$out\Krea.ico"
+          Get-ChildItem (Join-Path $env:KREA_DIR "entrega") -Filter "*.txt" | ForEach-Object { Copy-Item $_.FullName $out }
+          Get-ChildItem (Join-Path $env:RUNNER_TEMP "informes") -Include "*.json", "resumen-*.txt" -Recurse | Where-Object { $_.Name -ne "esperado.json" } | ForEach-Object { Copy-Item $_.FullName "$out\Informes de prueba" }
           "Prueba de actualización desde la versión anterior en Windows: superada" | Out-File "$out\Informes de prueba\resumen-actualizacion.txt" -Encoding utf8
-          Get-ChildItem $out
-      - name: Publicar el ZIP para descargar
-        uses: actions/upload-artifact@v4
-        with:
-          name: Krea-para-Windows
-          path: Krea para Windows/
-          retention-days: 30
-          if-no-files-found: error
+          $zip = Join-Path $env:RUNNER_TEMP "Krea-para-Windows-$env:KREA_VERSION.zip"
+          Push-Location $env:RUNNER_TEMP
+          7z a -tzip -mx=7 $zip "Krea para Windows" | Out-Null
+          Pop-Location
+          if (-not (Test-Path $zip)) { throw "No se pudo crear el ZIP" }
+          Write-Host ("ZIP: {0:N0} MB" -f ((Get-Item $zip).Length / 1MB))
+          $tag = "krea-$env:KREA_VERSION"
+          $notes = "Krea $env:KREA_VERSION para Windows. Descarga Krea-para-Windows-$env:KREA_VERSION.zip (abajo, en Assets). Superó la autoprueba del .exe, la instalación limpia y la prueba de actualización desde la versión anterior. Compilación $env:GITHUB_RUN_NUMBER."
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber --repo $env:GITHUB_REPOSITORY
+            gh release edit $tag --notes $notes --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $tag $zip --title "Krea $env:KREA_VERSION" --notes $notes --target $env:GITHUB_SHA --repo $env:GITHUB_REPOSITORY
+          }
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo publicar en Releases" }
+          Write-Host "Publicado: https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+          "### Krea $env:KREA_VERSION lista`nDescárgala en **Releases** › Krea $env:KREA_VERSION › Assets › Krea-para-Windows-$env:KREA_VERSION.zip`nhttps://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
