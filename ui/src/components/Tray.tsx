@@ -65,6 +65,7 @@ export function Tray() {
               className={`tray-item ${state.selection.has(a.id) && state.selection.size === 1 ? 'selected' : ''}`}
               onClick={() => actions.select([a.id], a.id)}
               draggable={!a.missing}
+              data-krea-drag=""
               onDragStart={(e) => {
                 e.preventDefault();
                 if (!a.missing) actions.dragFiles([a.id]);

@@ -132,6 +132,63 @@ function installDropBridge() {
     .catch(() => undefined);
 }
 
+/**
+ * Arrastrar recursos de Krea a Premiere, DaVinci, el Explorador…
+ *
+ * En Windows, con la recepción de archivos de Tauri activada (necesaria para soltar archivos EN Krea),
+ * el arrastre HTML del navegador no sirve para llevar archivos fuera. Por eso:
+ *  1. Se bloquea el arrastre HTML nativo (si empezara, llevaría datos que los editores rechazan).
+ *  2. Al pulsar y mover el ratón más de unos píxeles sobre algo arrastrable de Krea, se avisa a la
+ *     interfaz con un «dragstart» propio y esta llama a startDrag, que inicia el arrastre del sistema
+ *     (CF_HDROP, los archivos originales), igual que el Explorador de Windows.
+ */
+function installDragOutBridge() {
+  let press: { x: number; y: number; el: Element } | null = null;
+  window.addEventListener(
+    'dragstart',
+    (e) => {
+      if (e.isTrusted) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    },
+    true,
+  );
+  window.addEventListener(
+    'mousedown',
+    (e) => {
+      press = null;
+      if (e.button !== 0) return;
+      const el = (e.target as Element | null)?.closest?.('[data-krea-drag][draggable="true"]');
+      if (el && !(e.target as Element).closest('button, input, select, textarea, a')) press = { x: e.clientX, y: e.clientY, el };
+    },
+    true,
+  );
+  window.addEventListener(
+    'mousemove',
+    (e) => {
+      if (!press) return;
+      if (!(e.buttons & 1)) {
+        press = null;
+        return;
+      }
+      if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) < 6) return;
+      const el = press.el;
+      press = null;
+      el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, dataTransfer: new DataTransfer() }));
+    },
+    true,
+  );
+  window.addEventListener('mouseup', () => (press = null), true);
+}
+
+function reportDragError(err: unknown) {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error('arrastre', err);
+  void call('log_js', { level: 'error', message: `arrastre: ${message}` }).catch(() => undefined);
+  window.dispatchEvent(new CustomEvent('krea-drag-error', { detail: message }));
+}
+
 // ---------------------------------------------------------------- API
 
 const unsupported = (what: string) => new Error(`${what} todavía no está en Krea 2. Llegará en una próxima versión.`);
@@ -312,13 +369,18 @@ const api: KreaApi = {
     },
     startDrag(ids, withDependencies) {
       void (async () => {
-        const check = await call<{ files: string[]; unavailable: { id: number; name: string; reason: string }[] }>('files_drag_check', { ids, withDependencies: !!withDependencies });
+        // El icono ya está precargado: entre el gesto y el arrastre del sistema pasa muy poco tiempo
+        // (el botón del ratón sigue pulsado).
+        const [check, image] = await Promise.all([
+          call<{ files: string[]; unavailable: { id: number; name: string; reason: string }[] }>('files_drag_check', { ids, withDependencies: !!withDependencies, markUsed: true }),
+          dragIconData(),
+        ]);
         if (check.unavailable.length) dragSkippedListeners.forEach((l) => l(check.unavailable));
         if (!check.files.length) return;
         const onEvent = new Channel<unknown>();
         onEvent.onmessage = () => undefined;
-        await call('plugin:drag|start_drag', { item: check.files, image: await dragIconData(), options: { mode: 'copy' }, onEvent });
-      })().catch((e) => console.error('arrastre', e));
+        await call('plugin:drag|start_drag', { item: check.files, image, options: { mode: 'copy' }, onEvent });
+      })().catch(reportDragError);
     },
     dragCheck: (ids, withDependencies) => call('files_drag_check', { ids, withDependencies: !!withDependencies }),
     onDragSkipped: (cb) => {
@@ -461,6 +523,8 @@ export let lastMoveReport: import('./lib/v2').OpReport | null = null;
 
 window.krea = api;
 installDropBridge();
+installDragOutBridge();
+void dragIconData().catch(() => undefined);
 // Datos iniciales que la API necesita (raíz única y carpetas).
 void api.app.info().catch(() => undefined);
 void refreshCats().catch(() => undefined);

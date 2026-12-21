@@ -353,6 +353,9 @@ export function App() {
     window.addEventListener('unhandledrejection', onRejection);
     window.addEventListener('error', onError);
     const offMain = api.app.onMainError((m) => ui.toast('error', 'Error interno de Krea', { detail: m }));
+    const onDragError = (e: Event) =>
+      uiRef.current.toast('error', 'No se pudo arrastrar el archivo', { detail: `${(e as CustomEvent<string>).detail}. Mientras tanto, usa «Mostrar en carpeta».` });
+    window.addEventListener('krea-drag-error', onDragError);
     const offOrg = api.music.onOrganizeProgress((p) => setOrganizeProgress(p));
     const offQueue = api.music.onQueue((q) => setMusicPending(q.pending));
     api.music.queue().then((q) => setMusicPending(q.pending)).catch(() => undefined);
@@ -403,6 +406,7 @@ export function App() {
       offMain();
       offOrg();
       offQueue();
+      window.removeEventListener('krea-drag-error', onDragError);
       window.removeEventListener('unhandledrejection', onRejection);
       window.removeEventListener('error', onError);
     };

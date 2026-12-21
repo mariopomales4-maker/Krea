@@ -130,6 +130,7 @@ const Card = memo(function Card({ item, selected, inTray, category, style, list,
   );
   const common = {
     draggable: !unavailable,
+    'data-krea-drag': '',
     onMouseDown: (e: MouseEvent) => onMouseDown(e, item),
     onContextMenu: (e: MouseEvent) => onContext(e, item),
     onDragStart: (e: DragEvent) => onDragStart(e, item),

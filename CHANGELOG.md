@@ -2,6 +2,13 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado: [SemVer](https://semver.org/lang/es/).
 
+## [2.0.1] — 2026-12-21
+
+### Corregido
+- **Arrastrar a Premiere, DaVinci y otros editores** desde la cuadrícula, la vista previa y la bandeja. En Windows el arrastre no salía de Krea; ahora empieza como en el Explorador (pulsar y mover) y entrega los archivos originales.
+- Mirar un recurso en la vista previa ya no lo marca como «usado recientemente».
+- Si un arrastre falla, Krea lo avisa y lo anota en el registro (`%LOCALAPPDATA%\Krea\logs\krea.log`).
+
 ## [2.0.0] — 2026-12-21
 
 ### Nuevo

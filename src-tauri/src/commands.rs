@@ -19,7 +19,7 @@ pub type R<T> = std::result::Result<T, Error>;
 
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
-        app_info, app_ready, app_notes, app_open_data_folder, kv_get, kv_set,
+        app_info, app_ready, app_notes, app_open_data_folder, kv_get, kv_set, log_js,
         library_query, library_get, library_material, library_counts, library_update, library_set_tags, library_bulk,
         library_reanalyze, library_client_meta, library_mark_used,
         folders_list, folder_create, folder_rename, folder_trash, folder_style, folder_reorder,
@@ -125,6 +125,17 @@ pub fn app_open_data_folder(app: AppHandle, st: State<'_, AppState>) -> R<String
     let p = st.data_dir.display().to_string();
     app.opener().open_path(&p, None::<&str>).map_err(|e| Error::Invalid(e.to_string()))?;
     Ok(p)
+}
+
+/// Errores de la interfaz al registro de Krea (%LOCALAPPDATA%\\Krea\\logs\\krea.log), para poder diagnosticarlos.
+#[tauri::command]
+pub fn log_js(level: String, message: String) {
+    let msg: String = message.chars().take(2000).collect();
+    match level.as_str() {
+        "error" => log::error!(target: "krea::ui", "{msg}"),
+        "warn" => log::warn!(target: "krea::ui", "{msg}"),
+        _ => log::info!(target: "krea::ui", "{msg}"),
+    }
 }
 
 #[tauri::command]
@@ -887,7 +898,7 @@ pub struct DragCheck {
 
 /// Rutas reales para arrastrar a Premiere, DaVinci, el Explorador… (con dependencias de modelos 3D).
 #[tauri::command]
-pub async fn files_drag_check(st: State<'_, AppState>, ids: Vec<i64>, with_dependencies: bool) -> R<DragCheck> {
+pub async fn files_drag_check(st: State<'_, AppState>, ids: Vec<i64>, with_dependencies: bool, mark_used: Option<bool>) -> R<DragCheck> {
     let lib = lib_of(&st);
     blocking(move || {
         let mut out = DragCheck { files: Vec::new(), unavailable: Vec::new() };
@@ -909,7 +920,10 @@ pub async fn files_drag_check(st: State<'_, AppState>, ids: Vec<i64>, with_depen
                 }
             }
         }
-        let _ = lib.mark_used(&ids);
+        // Solo cuenta como «usado» cuando de verdad se arrastra (no al comprobar desde la vista previa).
+        if mark_used == Some(true) {
+            let _ = lib.mark_used(&ids);
+        }
         Ok(out)
     })
     .await

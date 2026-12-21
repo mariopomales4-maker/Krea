@@ -43,6 +43,7 @@ export function DragHandle(props: {
     <div
       className={`drag-handle ${props.compact ? 'compact' : ''} ${ready ? 'ready' : ''} ${none ? 'blocked' : ''}`}
       draggable={ready}
+      data-krea-drag=""
       onDragStart={(e) => {
         e.preventDefault();
         if (ready) actions.dragFiles(props.ids, props.withDependencies);
