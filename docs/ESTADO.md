@@ -1,5 +1,7 @@
 # Estado de Krea 2.0 (21/12/2026)
 
+Todas las pruebas automáticas (23) pasan en Linux y en Windows (GitHub Actions).
+
 ✅ = hecho y probado aquí · 🟡 = hecho, pero aún no probado en Windows · ⏳ = pendiente
 
 ## Núcleo (Rust)
@@ -11,13 +13,13 @@
 | Mover y renombrar conservando etiquetas, favoritos y notas | ✅ | `moves_preserve_metadata_and_undo` + app real |
 | Crear, renombrar y mover carpetas (mantienen su id y color) | ✅ | `folders_create_rename_move_keep_ids` |
 | Nunca sobrescribir; conflictos (preguntar, renombrar, omitir, reemplazar a la Papelera) | ✅ | `conflicts_never_overwrite` |
-| Papelera de reciclaje y restaurar con Deshacer | ✅ Linux / 🟡 Windows | `trash_and_restore` (freedesktop); Windows en CI |
+| Papelera de reciclaje y restaurar con Deshacer | ✅ Linux y Windows | `trash_and_restore` (Papelera real de Windows en CI) |
 | Deshacer (mover, renombrar, copiar, carpetas, Papelera) | ✅ | pruebas |
 | Diario y recuperación de copias interrumpidas | ✅ | `interrupted_copy_is_cleaned_on_start` |
 | Movimientos entre unidades (copiar, verificar, borrar) | ✅ lógica / 🟡 entre discos físicos | el código sigue el mismo camino que la copia probada |
 | Detectar cambios hechos con Krea cerrada (movidos, nuevos, borrados) | ✅ | `changes_made_while_closed_are_detected` |
 | Disco desconectado: no marca nada como borrado | ✅ | `unplugged_drive_marks_nothing_missing` |
-| Sincronización en vivo (crear, mover, renombrar, borrar, modificar; sin bucles) | ✅ Linux / 🟡 Windows | `live_sync_with_external_changes` (inotify) + app real; ReadDirectoryChangesW en CI |
+| Sincronización en vivo (crear, mover, renombrar, borrar, modificar; sin bucles) | ✅ Linux y Windows | `live_sync_with_external_changes` con inotify y con ReadDirectoryChangesW (CI de Windows) + app real |
 | Migración desde 1.5 (sin modificar su catálogo) y conversión a carpetas reales | ✅ | `migrates_krea_15_catalog`, con el esquema real de 1.5 |
 | Miniaturas (PNG con alfa, JPG, vídeo) y metadatos con FFmpeg | ✅ | `thumbnails_and_metadata_with_ffmpeg` |
 | Forma de onda y vistas previas compatibles (proxy) | ✅ forma de onda / 🟡 proxy | prueba y código portado de 1.5 |
@@ -36,8 +38,8 @@
 | Actualizaciones firmadas (comprobar, notas, descargar, verificar, instalar, reiniciar, posponer, historial) | 🟡 se necesitan los secretos y una primera publicación |
 | Copias de seguridad diarias del catálogo | ✅ código / 🟡 Windows |
 | Claude (búsqueda local con frases sin IA ✅; chat con herramientas 🟡 sin clave para probarlo) | ✅ / 🟡 |
-| Instalador NSIS y versión portable | 🟡 lo genera GitHub Actions |
-| Memoria y CPU en Windows | 🟡 `measure-idle.ps1` en CI |
+| Instalador NSIS y versión portable | ✅ generados en GitHub Actions (Windows); 🟡 instalación probada por el usuario |
+| Memoria y CPU en Windows | ✅ medido en CI: 115 MB privados, 0,08 % de CPU en reposo |
 
 ## Pendiente (no está en 2.0; los menús correspondientes se quitaron, no son botones decorativos)
 | Función de 1.5 | Qué pasa en 2.0 |

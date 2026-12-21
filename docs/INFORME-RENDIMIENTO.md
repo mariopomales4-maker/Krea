@@ -55,12 +55,25 @@ Krea 2 abierta con una biblioteca de 2.000 archivos, tras navegar, buscar y desp
 
 **Advertencia:** estas cifras del motor web **no** representan a Windows. En Linux, Tauri usa WebKitGTK; en Windows usa WebView2, que comparte procesos y memoria con el sistema. Además, la prueba se hizo en modo desarrollo (React sin optimizar y con recarga en caliente) y sin GPU.
 
-### 3.3 Windows (pendiente de ejecutar)
-El flujo **Pruebas y compilación** de GitHub Actions ejecuta en `windows-latest`:
-- el banco del apartado 3.1 → `bench-windows.md`;
-- `scripts/measure-idle.ps1`, que mide memoria y CPU en reposo de Krea.exe más sus procesos de WebView2 → `idle-windows.md`.
+### 3.3 Windows (medido en GitHub Actions, `windows-latest`, 21/12/2026)
+Banco del núcleo (`bench`, compilación optimizada, NTFS, con Windows Defender activo):
 
-Los dos archivos se descargan desde *Actions › Artifacts › Krea-Windows*. **Todavía no hay cifras de Windows**: este informe no inventa ninguna.
+| Archivos | Escaneo inicial | Re-escaneo sin cambios | Contar todo | Página de 200 | Búsqueda «explosion» | Carpeta |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1.000 | 22 ms | 7 ms | 0,2 ms | 0,3 ms | 0,6 ms | 0,3 ms |
+| 10.000 | 419 ms | 25 ms | 2,0 ms | 1,3 ms | 1,4 ms | 1,0 ms |
+| 50.000 | 3.741 ms | 120 ms | 8,2 ms | 7,0 ms | 3,1 ms | 2,3 ms |
+
+Krea.exe de verdad (compilación final), abierta en reposo con la pantalla de bienvenida (`scripts/measure-idle.ps1`):
+
+| Medida | Valor |
+|---|---:|
+| Procesos (Krea + WebView2) | 7 |
+| **Memoria privada total** | **115 MB** |
+| Conjunto de trabajo (incluye memoria compartida entre procesos, se cuenta varias veces) | 351 MB |
+| **CPU media en reposo** | **0,08 %** |
+
+Instalador NSIS: `Krea_2.0.0_x64-setup.exe`, 98,7 MB (casi todo es FFmpeg y ffprobe).
 
 ### 3.4 Comparación con 1.5
 No pude ejecutar Krea 1.5 (Windows/Electron) en este entorno, así que **no hay medición real de 1.5**. Las mejoras se deducen del código: los apartados 1 y 2 explican los cambios. Para comparar en tu PC, abre la misma biblioteca en cada versión y mira el Administrador de tareas (Krea 1.5 suma «Krea» + «Krea Helper»; Krea 2 suma «Krea» + «Microsoft Edge WebView2»). O ejecuta `scripts/measure-idle.ps1` con cada `.exe`.
@@ -68,7 +81,7 @@ No pude ejecutar Krea 1.5 (Windows/Electron) en este entorno, así que **no hay 
 ## 4. ¿Menos de 100 MB en reposo?
 
 - **Núcleo Rust:** sí, de sobra (21–44 MB con 2.000–50.000 recursos).
-- **Total con la interfaz:** depende de WebView2. En Windows, una app Tauri sencilla suele quedar entre 60 y 120 MB sumando sus procesos WebView2 (estimación general, no medida aquí). Si la medición de CI supera los 100 MB, estas son las alternativas, de menor a mayor esfuerzo:
+- **Total con la interfaz (medido en Windows):** 115 MB de memoria privada en reposo, sumando los 7 procesos. El objetivo de 100 MB queda cerca, pero no se cumple todavía; casi todo ese consumo es de WebView2. Alternativas, de menor a mayor esfuerzo:
   1. Reducir la memoria de WebView2 cuando Krea esté minimizada (`MemoryUsageTargetLevel = Low` de `ICoreWebView2_19`).
   2. Desactivar la vista previa de vídeo al pasar el cursor (ya viene apagada por defecto).
   3. Migrar la cuadrícula y la barra lateral a una interfaz nativa (egui o Slint) y dejar la capa web solo para el visor de vídeo y 3D, a costa de reescribir esa interfaz.
