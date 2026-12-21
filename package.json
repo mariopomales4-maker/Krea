@@ -1,0 +1,35 @@
+{
+  "name": "krea",
+  "productName": "Krea",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Krea — TheAndreusPR Creator Hub. Biblioteca de recursos de edición conectada a carpetas reales de Windows.",
+  "author": "TheAndreusPR",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "ui:dev": "vite --config ui/vite.config.ts",
+    "ui:build": "tsc -p ui/tsconfig.json --noEmit && vite build --config ui/vite.config.ts",
+    "typecheck": "tsc -p ui/tsconfig.json --noEmit",
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "cargo test --workspace"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-process": "^2.2.0",
+    "@tauri-apps/plugin-updater": "^2.7.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "@vitejs/plugin-react": "^4.6.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

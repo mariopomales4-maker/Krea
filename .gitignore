@@ -1,0 +1,17 @@
+# Compilación
+/target/
+/ui/dist/
+/src-tauri/gen/
+node_modules/
+# FFmpeg se descarga al compilar (no se guarda en el repositorio)
+/src-tauri/binaries/*
+!/src-tauri/binaries/.gitkeep
+# Claves: NUNCA al repositorio
+*.key
+*.pem
+.env
+.env.*
+# Sistema
+.DS_Store
+Thumbs.db
+*.log

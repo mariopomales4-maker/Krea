@@ -1,0 +1,11 @@
+name: Pedir una función
+description: Una idea para mejorar Krea
+labels: [mejora]
+body:
+  - type: textarea
+    id: problema
+    attributes: { label: ¿Qué te gustaría poder hacer?, description: Cuéntalo como lo usarías al editar }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: ¿Cómo te lo imaginas? }

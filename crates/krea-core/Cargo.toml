@@ -1,0 +1,31 @@
+[package]
+name = "krea-core"
+description = "Núcleo de Krea: biblioteca, sincronización con el disco, operaciones de archivos y miniaturas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+log.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+notify = "8"
+notify-debouncer-full = "0.6"
+walkdir = "2"
+file-id = "0.2"
+trash = "5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico", "tga"] }
+sha1 = "0.10"
+unicode-normalization = "0.1"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
+rusqlite = { version = "0.37", features = ["bundled"] }

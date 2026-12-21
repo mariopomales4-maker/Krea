@@ -1,0 +1,31 @@
+# Registro de cambios
+
+Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado: [SemVer](https://semver.org/lang/es/).
+
+## [2.0.0] — 2026-12-21
+
+### Nuevo
+- Núcleo reescrito en **Rust** con **Tauri 2** (sustituye a Electron): menos memoria, arranque más rápido y CPU en reposo prácticamente a cero.
+- **Carpetas reales**: la biblioteca son carpetas de Windows. Mover, copiar, renombrar, crear o eliminar en Krea lo hace de verdad en el disco.
+- **Sincronización en vivo** con el Explorador de Windows: los cambios hechos fuera de Krea aparecen solos, sin reiniciar y sin escanear todo.
+- **Deshacer** (Ctrl+Z) para mover, copiar, renombrar, crear carpetas y eliminar. Lo eliminado va a la Papelera de reciclaje.
+- Nunca se sobrescribe un archivo: ante un nombre repetido, Krea pregunta o guarda «Nombre (2)».
+- Diario de operaciones: si Krea se cierra a mitad de una copia entre discos, al abrir limpia lo incompleto y el original queda intacto.
+- **Carga por páginas**: la interfaz solo pide las fichas de lo que se ve. Probado con 50.000 archivos.
+- Búsqueda indexada (sin tildes, por prefijo, por nombre, carpeta, etiquetas y notas).
+- **Búsqueda con frases** («green screens de explosiones de menos de 10 segundos»), en local y sin Internet.
+- Integración **opcional** con Claude (desactivada por defecto; clave en el Administrador de credenciales de Windows; solo propone, tú confirmas).
+- **Actualizaciones automáticas firmadas** desde GitHub Releases.
+- Migración desde Krea 1.x: trae etiquetas, favoritos, notas y colecciones sin modificar el catálogo antiguo, y puede convertir sus carpetas virtuales en carpetas reales.
+
+### Cambiado
+- «Quitar de la biblioteca» ahora envía a la Papelera de reciclaje (en Krea 2 la biblioteca es el disco).
+- Las copias de seguridad automáticas guardan el catálogo de Krea 2 en `Documentos\Krea\Copias de seguridad`.
+
+### Pendiente (todavía no está en 2.0)
+- Análisis de música por ambiente y de efectos por tipo (los resultados de 1.x se conservan).
+- Editar etiquetas dentro del archivo (título, artista, portada).
+- Personalizar logotipo, avatar y banner.
+
+## [1.5.0] — 2026-11-26
+- Última versión con Electron. Sincronización con carpetas del disco, árbol de carpetas ordenable.

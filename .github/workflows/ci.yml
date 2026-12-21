@@ -1,0 +1,77 @@
+# Cada cambio en el código: pruebas en Linux y Windows, y un instalador de prueba para Windows.
+name: Pruebas y compilación
+
+on:
+  push:
+    branches: [main, krea-v2-rust]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (pruebas + instalador de prueba)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: FFmpeg para Windows
+        shell: pwsh
+        run: ./scripts/ffmpeg-windows.ps1
+      - name: Dependencias de la interfaz
+        run: npm ci
+      - name: Comprobar tipos de la interfaz
+        run: npm run typecheck
+      - name: Pruebas del núcleo (Rust, en Windows)
+        run: cargo test --workspace
+      - name: Rendimiento con 1.000, 10.000 y 50.000 archivos
+        shell: pwsh
+        run: cargo run --release -p krea-core --example bench | Tee-Object -FilePath bench-windows.md
+      - name: Configuración de compilación
+        run: node scripts/ci-config.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      - name: Compilar instalador
+        run: npx tauri build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Versión portable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force portable/Krea | Out-Null
+          Copy-Item target/release/krea.exe portable/Krea/Krea.exe
+          Copy-Item target/release/ffmpeg.exe, target/release/ffprobe.exe portable/Krea/
+          Compress-Archive portable/Krea Krea-portable-x64.zip -Force
+      - name: Medir memoria y CPU del .exe en reposo
+        shell: pwsh
+        continue-on-error: true
+        run: ./scripts/measure-idle.ps1 -Exe portable/Krea/Krea.exe | Tee-Object -FilePath idle-windows.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Krea-Windows
+          path: |
+            target/release/bundle/nsis/*.exe
+            Krea-portable-x64.zip
+            bench-windows.md
+            idle-windows.md
+
+  linux:
+    name: Linux (núcleo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo test -p krea-core

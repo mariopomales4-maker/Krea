@@ -1,0 +1,14 @@
+Copyright (c) 2026 TheAndreusPR (Mario Pomales). Todos los derechos reservados.
+
+Krea se distribuye gratis en GitHub Releases para uso personal. No se permite redistribuir el
+código fuente modificado ni venderlo sin permiso por escrito del autor.
+
+──────────────────────────────────────────────────────────────────────────
+LICENCIA CONFIGURABLE: si quieres que Krea sea de código abierto, sustituye este
+archivo por el texto de la licencia que elijas (por ejemplo MIT o GPL-3.0) y cambia
+"license" en package.json y en Cargo.toml (workspace.package). Ver docs/COMPILAR.md.
+──────────────────────────────────────────────────────────────────────────
+
+Componentes de terceros: FFmpeg (GPL; se incluye como programa aparte, ver
+FFMPEG-LICENSE.txt en la instalación), Tauri (MIT/Apache-2.0), SQLite (dominio público),
+React (MIT) y las bibliotecas listadas en Cargo.lock y package-lock.json.

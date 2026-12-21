@@ -1,0 +1,63 @@
+# Publicar una versión: crea la etiqueta vX.Y.Z (igual que "version" en src-tauri/tauri.conf.json)
+# y GitHub compila, prueba, firma y publica el instalador en Releases. Krea avisa sola a quien la tenga instalada.
+name: Publicar versión
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: FFmpeg para Windows
+        shell: pwsh
+        run: ./scripts/ffmpeg-windows.ps1
+      - run: npm ci
+      - name: Pruebas (no se publica nada si fallan)
+        run: |
+          npm run typecheck
+          cargo test --workspace
+      - name: Configuración de compilación
+        run: node scripts/ci-config.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      - name: Compilar, firmar y publicar
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: Krea v__VERSION__
+          releaseBody: |
+            Descarga **Krea_x64-setup.exe** e instálalo (no hace falta desinstalar la versión anterior).
+            Quien ya tenga Krea 2 recibirá el aviso de actualización dentro de la app.
+            Cambios: ver CHANGELOG.md.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+      - name: Versión portable en la publicación
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force portable/Krea | Out-Null
+          Copy-Item target/release/krea.exe portable/Krea/Krea.exe
+          Copy-Item target/release/ffmpeg.exe, target/release/ffprobe.exe portable/Krea/
+          Compress-Archive portable/Krea "Krea-$v-portable-x64.zip" -Force
+          gh release upload "v$v" "Krea-$v-portable-x64.zip" --clobber

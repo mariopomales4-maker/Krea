@@ -1,0 +1,25 @@
+name: Reportar un error
+description: Algo no funciona como debería
+labels: [error]
+body:
+  - type: input
+    id: version
+    attributes: { label: Versión de Krea, description: "Ajustes › Acerca de", placeholder: "2.0.0" }
+    validations: { required: true }
+  - type: input
+    id: windows
+    attributes: { label: Windows, placeholder: "Windows 11 23H2" }
+  - type: textarea
+    id: pasos
+    attributes: { label: ¿Qué hiciste?, description: Pasos para que vuelva a pasar }
+    validations: { required: true }
+  - type: textarea
+    id: esperado
+    attributes: { label: ¿Qué esperabas y qué pasó? }
+    validations: { required: true }
+  - type: textarea
+    id: registro
+    attributes:
+      label: Registro (opcional)
+      description: "Pega las últimas líneas de %LOCALAPPDATA%\\Krea\\logs\\krea.log (no incluye tus archivos)"
+      render: text
