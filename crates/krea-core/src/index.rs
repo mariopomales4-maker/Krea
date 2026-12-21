@@ -118,7 +118,8 @@ pub(crate) fn upsert_file(lib: &Library, c: &Connection, root: &RootRef, rel: &s
     let file_name = paths::file_name(rel);
     let ext = classify::ext_of(file_name);
     let kind = classify::kind_for_ext(&ext);
-    let name_key = paths::key(file_name);
+    // Siempre en minúsculas: mismo orden y mismo emparejamiento en Windows, Linux y macOS.
+    let name_key = file_name.to_lowercase();
     let existing: Option<(i64, i64, i64, bool, String, i64)> = c
         .prepare_cached("SELECT id, size, mtime_ms, missing, rel, folder_id FROM assets WHERE root_id = ? AND rel_key = ?")?
         .query_row(params![root.id, k], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?)))
@@ -381,7 +382,7 @@ pub(crate) fn path_renamed(lib: &Library, c: &Connection, from: &Path, to: &Path
             "UPDATE assets SET root_id = ?, folder_id = ?, rel = ?, rel_key = ?, file_name = ?, name_key = ?, ext = ?, kind = ?,
              missing = 0, gone_at = NULL, material_key = ?, map_role = ? WHERE id = ?",
         )?
-        .execute(params![rt.id, folder_id, relt, kt, file_name, paths::key(file_name), ext, kind.as_str(), mat, role, id])?;
+        .execute(params![rt.id, folder_id, relt, kt, file_name, file_name.to_lowercase(), ext, kind.as_str(), mat, role, id])?;
         fts_sync(c, id)?;
         cs.folders.insert(old_folder);
         cs.folders.insert(folder_id);

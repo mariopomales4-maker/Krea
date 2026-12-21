@@ -665,12 +665,18 @@ impl Library {
     #[cfg(any(windows, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
     fn restore_from_trash(&self, items: &[(i64, PathBuf, i64)], rep: &mut OpReport) -> Result<()> {
         let list = trash::os_limited::list().map_err(|e| Error::Invalid(format!("No se pudo leer la Papelera: {e}")))?;
+        // Misma ubicación aunque una ruta use nombres cortos 8.3 (RUNNER~1) y la otra largos.
+        let place = |p: &Path| -> String {
+            let parent = p.parent().map(|d| std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())).unwrap_or_default();
+            let parent = crate::library::clean_path(&parent);
+            paths::abs_key(&parent.join(p.file_name().unwrap_or_default()))
+        };
         for (op, path, created) in items {
-            let key = paths::abs_key(path);
+            let key = place(path);
             // El elemento más reciente con esa ruta original, borrado después de la operación.
             let found = list
                 .iter()
-                .filter(|t| paths::abs_key(&t.original_path()) == key && t.time_deleted * 1000 >= created - 5_000)
+                .filter(|t| place(&t.original_path()) == key && t.time_deleted * 1000 >= created - 5_000)
                 .max_by_key(|t| t.time_deleted)
                 .cloned();
             match found {

@@ -69,7 +69,8 @@ fn scan_query_and_search() {
     // Búsqueda sin tildes, por prefijo y por carpeta.
     assert_eq!(find(&lib, "explosion").len(), 2);
     // Por prefijo: «explo» también encuentra «explota».
-    assert_eq!(find(&lib, "EXPLO"), vec!["Explosion.png".to_string(), "Explosión grande.mp4".to_string(), "creeper_explota.mov".to_string()]);
+    // Orden por nombre sin distinguir mayúsculas (igual en Windows y Linux).
+    assert_eq!(find(&lib, "EXPLO"), vec!["creeper_explota.mov".to_string(), "Explosion.png".to_string(), "Explosión grande.mp4".to_string()]);
     assert_eq!(find(&lib, "epica batalla"), vec!["Batalla.mp3".to_string()]);
     assert_eq!(find(&lib, "creeper"), vec!["creeper_explota.mov".to_string()]);
     assert!(find(&lib, "green").len() >= 2, "la carpeta también cuenta en la búsqueda");
