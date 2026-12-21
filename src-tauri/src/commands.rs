@@ -343,13 +343,15 @@ pub fn categories(lib: &Library) -> R<Vec<CategoryDto>> {
             path: root_paths.get(&f.root_id).map(|r| krea_core::paths::abs_of(r, &f.rel).display().to_string()).unwrap_or_default(),
         });
     }
-    // Orden: el personalizado y, después, alfabético.
+    // Orden de árbol (como espera la barra lateral): cada carpeta seguida de sus subcarpetas, y entre
+    // hermanas primero el orden personalizado y después el alfabético (sin tildes ni mayúsculas).
     out.sort_by(|a, b| a.sort.cmp(&b.sort).then_with(|| classify::normalize_for_search(&a.name).cmp(&classify::normalize_for_search(&b.name))));
     for (i, c) in out.iter_mut().enumerate() {
         if c.sort == 10_000 {
             c.sort = 10_000 + i as i64;
         }
     }
+    let mut out = tree_order(out);
     // Totales con subcarpetas.
     let parents: HashMap<i64, Option<i64>> = out.iter().map(|c| (c.id, c.parent_id)).collect();
     let mut totals: HashMap<i64, i64> = HashMap::new();
@@ -364,6 +366,32 @@ pub fn categories(lib: &Library) -> R<Vec<CategoryDto>> {
         c.count = totals.get(&c.id).copied().unwrap_or(0);
     }
     Ok(out)
+}
+
+/// Recorre el árbol en profundidad: padre, sus hijas (en orden), los hijos de cada hija… Las carpetas
+/// cuyo padre no está en la lista se tratan como principales (nunca se pierde ninguna).
+pub fn tree_order(sorted: Vec<CategoryDto>) -> Vec<CategoryDto> {
+    let ids: std::collections::HashSet<i64> = sorted.iter().map(|c| c.id).collect();
+    let mut kids: HashMap<Option<i64>, Vec<CategoryDto>> = HashMap::new();
+    for c in sorted {
+        let key = c.parent_id.filter(|p| ids.contains(p));
+        kids.entry(key).or_default().push(c);
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    fn walk(parent: Option<i64>, kids: &mut HashMap<Option<i64>, Vec<CategoryDto>>, out: &mut Vec<CategoryDto>, depth: i64) {
+        let Some(list) = kids.remove(&parent) else { return };
+        for mut c in list {
+            let id = c.id;
+            c.depth = depth;
+            if depth == 0 {
+                c.parent_id = None;
+            }
+            out.push(c);
+            walk(Some(id), kids, out, depth + 1);
+        }
+    }
+    walk(None, &mut kids, &mut out, 0);
+    out
 }
 
 #[tauri::command]
@@ -1179,4 +1207,67 @@ pub async fn duplicates_find(app: AppHandle, st: State<'_, AppState>) -> R<usize
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cat(id: i64, name: &str, parent: Option<i64>, sort: i64) -> CategoryDto {
+        CategoryDto {
+            id,
+            name: name.into(),
+            color: String::new(),
+            sort,
+            parent_id: parent,
+            depth: 0,
+            own_count: 0,
+            count: 0,
+            section: "media",
+            chroma: false,
+            own_chroma: false,
+            root_id: 1,
+            path: String::new(),
+        }
+    }
+
+    #[test]
+    fn subfolders_go_right_under_their_parent() {
+        // Ordenadas como antes (alfabético global): las subcarpetas de Música quedaban debajo de Sonidos.
+        let flat = vec![
+            cat(1, "Memes", None, 10_000),
+            cat(2, "Música", None, 10_001),
+            cat(5, "Nintendo", Some(2), 10_002),
+            cat(6, "No Copyright", Some(2), 10_003),
+            cat(3, "Sonidos", None, 10_004),
+            cat(7, "Terror", Some(3), 10_005),
+            cat(8, "Whoosh", Some(3), 10_006),
+            cat(9, "Pack", Some(6), 10_007),
+        ];
+        let mut shuffled = flat.clone();
+        shuffled.reverse();
+        shuffled.sort_by(|a, b| a.sort.cmp(&b.sort));
+        let names: Vec<(String, i64)> = tree_order(shuffled).into_iter().map(|c| (c.name, c.depth)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("Memes".into(), 0),
+                ("Música".into(), 0),
+                ("Nintendo".into(), 1),
+                ("No Copyright".into(), 1),
+                ("Pack".into(), 2),
+                ("Sonidos".into(), 0),
+                ("Terror".into(), 1),
+                ("Whoosh".into(), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn orphans_are_never_lost() {
+        let list = vec![cat(4, "Suelta", Some(999), 1), cat(1, "A", None, 2)];
+        let out = tree_order(list);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|c| c.depth == 0));
+    }
 }

@@ -2161,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "krea"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -2185,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "krea-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "crossbeam-channel",
  "file-id",

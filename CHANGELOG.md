@@ -2,6 +2,11 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado: [SemVer](https://semver.org/lang/es/).
 
+## [2.0.2] — 2026-12-21
+
+### Corregido
+- **Barra lateral:** al desplegar una carpeta, sus subcarpetas aparecían mezcladas con otras carpetas (por ejemplo, las de «Música» debajo de «Sonidos»). Ahora cada subcarpeta sale justo debajo de su carpeta, en orden alfabético o en el orden que tú elijas.
+
 ## [2.0.1] — 2026-12-21
 
 ### Corregido
