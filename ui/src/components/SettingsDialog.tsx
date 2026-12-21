@@ -126,10 +126,10 @@ function Library() {
         <span className="tiny muted">Cambiarla solo afecta a las próximas copias; las existentes no se mueven.</span>
       </label>
       <label className="field inline">
-        <span>Modo de importación por defecto</span>
-        <select value={s.importMode} onChange={(e) => actions.updateSettings({ importMode: e.target.value as 'reference' | 'copy' })}>
-          <option value="reference">Referenciar originales</option>
-          <option value="copy">Copiar a la carpeta administrada</option>
+        <span>Al importar una carpeta</span>
+        <select value={s.importMode === 'copy' ? 'copy' : 'reference'} onChange={(e) => actions.updateSettings({ importMode: e.target.value as 'reference' | 'copy' })}>
+          <option value="reference">Añadirla tal cual (no se copia ni se mueve nada)</option>
+          <option value="copy">Copiarla dentro de una carpeta de Krea</option>
         </select>
       </label>
       <label className="check">

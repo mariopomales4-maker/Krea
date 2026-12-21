@@ -66,7 +66,12 @@ pub fn import_start(app: AppHandle, st: State<'_, AppState>, opts: ImportOptions
         let mode = if opts.mode == "move" { Mode::Move } else { Mode::Copy };
         let on_conflict = if opts.skip_duplicates { OnConflict::Skip } else { OnConflict::Rename };
         let target = opts.category_id.and_then(|id| lib.folder_path(id).ok());
-        let root = lib.roots()[0].path.clone();
+        // «Automática» = las carpetas de siempre de la biblioteca creada por Krea (o la primera carpeta).
+        let root = lib
+            .list_roots()
+            .ok()
+            .and_then(|rs| rs.into_iter().find(|r| r.created).map(|r| PathBuf::from(r.path)))
+            .unwrap_or_else(|| lib.roots()[0].path.clone());
 
         // Destino de cada elemento.
         let mut groups: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
@@ -154,4 +159,49 @@ pub fn import_start(app: AppHandle, st: State<'_, AppState>, opts: ImportOptions
         let _ = Path::new("");
     });
     Ok(job)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectItem {
+    path: String,
+    name: String,
+    is_dir: bool,
+    /// "new" (fuera de Krea), "inside" (ya está en una carpeta de Krea), "missing" (ya no existe).
+    status: &'static str,
+    /// Si es una carpeta que ya está en Krea: su id (para abrirla).
+    folder_id: Option<i64>,
+    /// Carpetas de Krea que quedan dentro de esta (se absorben al añadirla, sin perder nada).
+    absorbs: Vec<String>,
+}
+
+/// Qué es cada cosa que se soltó o eligió para importar, sin tocar nada.
+#[tauri::command]
+pub async fn import_inspect(st: State<'_, AppState>, paths: Vec<String>) -> R<Vec<InspectItem>> {
+    let lib = st.lib.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cats = crate::commands::categories(&lib)?;
+        let roots = lib.roots();
+        let mut out = Vec::new();
+        for raw in paths {
+            let p = PathBuf::from(&raw);
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| raw.clone());
+            let Ok(meta) = std::fs::metadata(&p) else {
+                out.push(InspectItem { path: raw, name, is_dir: false, status: "missing", folder_id: None, absorbs: vec![] });
+                continue;
+            };
+            let key = paths::abs_key(&p);
+            let inside = lib.locate(&p).is_some();
+            let folder_id = if inside && meta.is_dir() { cats.iter().find(|c| paths::abs_key(Path::new(&c.path)) == key).map(|c| c.id) } else { None };
+            let absorbs = if meta.is_dir() && !inside {
+                roots.iter().filter(|r| paths::is_under(&r.key, &key)).map(|r| r.name.clone()).collect()
+            } else {
+                vec![]
+            };
+            out.push(InspectItem { path: raw, name, is_dir: meta.is_dir(), status: if inside { "inside" } else { "new" }, folder_id, absorbs });
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| Error::Invalid(e.to_string()))?
 }

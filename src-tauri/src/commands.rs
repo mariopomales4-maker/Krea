@@ -33,6 +33,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         crate::backup::backup_list, crate::backup::backup_run, crate::backup::backup_open,
         legacy_find, legacy_inspect, legacy_import, legacy_plan, legacy_organize, duplicates_find,
         crate::import::import_start,
+        crate::import::import_inspect,
         crate::ai::ai_status, crate::ai::ai_set_key, crate::ai::ai_clear_key, crate::ai::ai_chat,
     ]
 }
@@ -97,7 +98,7 @@ pub async fn app_info(app: AppHandle, st: State<'_, AppState>) -> R<AppInfo> {
             platform: std::env::consts::OS.into(),
             schema_version: krea_core::db::SCHEMA_VERSION,
             migration: None,
-            root_folder_id: if roots.len() == 1 { roots[0].folder_id } else { None },
+            root_folder_id: roots.iter().find(|r| r.created).and_then(|r| r.folder_id),
             roots: roots.len(),
             legacy_path: krea_core::legacy::find_legacy_db(&roaming).map(|p| p.display().to_string()),
         })
@@ -195,11 +196,11 @@ pub async fn library_counts(st: State<'_, AppState>) -> R<CountsDto> {
     let lib = lib_of(&st);
     blocking(move || {
         let c = lib.counts()?;
-        let roots = lib.list_roots()?;
-        let uncategorized = match (roots.len(), roots.first().and_then(|r| r.folder_id)) {
-            (1, Some(fid)) => lib.count(&Query { folder_id: Some(fid), ..Default::default() })?,
-            _ => 0,
-        };
+        // «Sin categoría»: archivos sueltos en la carpeta principal de una biblioteca creada por Krea.
+        let mut uncategorized = 0;
+        for (_, fid) in flat_roots(&lib)? {
+            uncategorized += lib.count(&Query { folder_id: Some(fid), ..Default::default() })?;
+        }
         Ok(CountsDto { c, uncategorized })
     })
     .await
@@ -283,6 +284,9 @@ pub struct CategoryDto {
     pub own_chroma: bool,
     pub root_id: i64,
     pub path: String,
+    /// Carpeta que el usuario añadió a Krea (la principal de su árbol): se puede quitar de Krea,
+    /// pero no moverla dentro de otra ni enviarla a la Papelera desde Krea.
+    pub is_root: bool,
 }
 
 const PALETTE: [&str; 10] = ["#e11d2e", "#22c55e", "#3b82f6", "#a855f7", "#f59e0b", "#06b6d4", "#ec4899", "#84cc16", "#f97316", "#14b8a6"];
@@ -293,16 +297,22 @@ fn is_3d_name(n: &str) -> bool {
     n == "3d" || n.contains("modelos") || n.contains("textura") || n.contains("materiales") || n.contains("models")
 }
 
+/// Raíces cuyas carpetas se muestran directamente (bibliotecas creadas por Krea): (id de raíz, id de su carpeta).
+fn flat_roots(lib: &Library) -> R<Vec<(i64, i64)>> {
+    Ok(lib.list_roots()?.into_iter().filter(|r| r.created).filter_map(|r| r.folder_id.map(|f| (r.id, f))).collect())
+}
+
 pub fn categories(lib: &Library) -> R<Vec<CategoryDto>> {
     let folders = lib.folders()?;
     let roots = lib.roots();
-    let single = roots.len() == 1;
+    let flat: std::collections::HashSet<i64> = flat_roots(lib)?.into_iter().map(|(r, _)| r).collect();
     let root_paths: HashMap<i64, PathBuf> = roots.iter().map(|r| (r.id, r.path.clone())).collect();
     let by_id: HashMap<i64, &krea_core::query::FolderInfo> = folders.iter().map(|f| (f.id, f)).collect();
+    let hidden = |f: &krea_core::query::FolderInfo| f.parent_id.is_none() && flat.contains(&f.root_id);
     let visible_parent = |f: &krea_core::query::FolderInfo| -> Option<i64> {
         let p = f.parent_id?;
         let parent = by_id.get(&p)?;
-        if single && parent.parent_id.is_none() {
+        if hidden(parent) {
             None
         } else {
             Some(p)
@@ -310,8 +320,8 @@ pub fn categories(lib: &Library) -> R<Vec<CategoryDto>> {
     };
     let mut out: Vec<CategoryDto> = Vec::new();
     for f in &folders {
-        if single && f.parent_id.is_none() {
-            continue; // con una sola raíz, sus carpetas son las principales
+        if hidden(f) {
+            continue; // biblioteca creada por Krea: sus carpetas son las principales
         }
         // Profundidad, sección y chroma heredados de los antepasados.
         let mut depth = 0;
@@ -341,6 +351,7 @@ pub fn categories(lib: &Library) -> R<Vec<CategoryDto>> {
             own_chroma: f.chroma,
             root_id: f.root_id,
             path: root_paths.get(&f.root_id).map(|r| krea_core::paths::abs_of(r, &f.rel).display().to_string()).unwrap_or_default(),
+            is_root: f.parent_id.is_none(),
         });
     }
     // Orden de árbol (como espera la barra lateral): cada carpeta seguida de sus subcarpetas, y entre
@@ -405,22 +416,24 @@ fn parent_dir(lib: &Library, parent: Option<i64>, section: Option<&str>) -> R<Pa
     if let Some(p) = parent {
         return lib.folder_path(p);
     }
-    let roots = lib.roots();
-    match roots.as_slice() {
-        [] => Err(Error::Invalid("Primero elige o crea la carpeta de tu biblioteca (Ajustes › Carpetas).".into())),
-        [r] => {
+    let roots = lib.list_roots()?;
+    let base = roots.iter().find(|r| r.created).or(if roots.len() == 1 { roots.first() } else { None });
+    match base {
+        None if roots.is_empty() => Err(Error::Invalid("Primero añade una carpeta a Krea (Ajustes › Carpetas o arrastra una carpeta a la ventana).".into())),
+        None => Err(Error::Invalid("Elige primero en qué carpeta: clic derecho sobre una carpeta › Crear subcarpeta.".into())),
+        Some(r) => {
+            let root = PathBuf::from(&r.path);
             // En la sección 3D, las carpetas nuevas van dentro de «Modelos 3D» si existe.
             if section == Some("3d") {
                 for name in ["Modelos 3D", "3D"] {
-                    let p = r.path.join(name);
+                    let p = root.join(name);
                     if p.is_dir() {
                         return Ok(p);
                     }
                 }
             }
-            Ok(r.path.clone())
+            Ok(root)
         }
-        _ => Err(Error::Invalid("Elige primero en qué carpeta crearla.".into())),
     }
 }
 
@@ -444,6 +457,11 @@ pub async fn folder_create(st: State<'_, AppState>, parent_id: Option<i64>, name
 pub async fn folder_rename(st: State<'_, AppState>, id: i64, name: String) -> R<()> {
     let lib = lib_of(&st);
     blocking(move || {
+        if categories(&lib)?.iter().any(|c| c.id == id && c.is_root) {
+            return Err(Error::Invalid(
+                "Esta es una carpeta que añadiste a Krea. Para cambiarle el nombre, quítala de Krea, renómbrala en el Explorador y vuelve a añadirla (no se pierde nada).".into(),
+            ));
+        }
         let p = lib.folder_path(id)?;
         lib.rename_path(&p, name.trim()).map(|_| ())
     })
@@ -474,6 +492,9 @@ pub async fn folder_reorder(app: AppHandle, st: State<'_, AppState>, id: i64, pa
         let cats = categories(&lib)?;
         let me = cats.iter().find(|c| c.id == id).ok_or_else(|| Error::Invalid("Esa carpeta ya no existe.".into()))?;
         let mut report = OpReport::default();
+        if me.is_root && parent_id.is_some() {
+            return Err(Error::Invalid("Las carpetas que añadiste a Krea se quedan donde están en tu PC: solo se pueden ordenar.".into()));
+        }
         if me.parent_id != parent_id {
             let src = lib.folder_path(id)?;
             let dest = parent_dir(&lib, parent_id, None)?;
@@ -1228,7 +1249,36 @@ mod tests {
             own_chroma: false,
             root_id: 1,
             path: String::new(),
+            is_root: parent.is_none(),
         }
+    }
+
+    /// Carpetas del usuario: aparecen con su nombre como carpetas principales (aunque solo haya una y
+    /// no tenga subcarpetas). La biblioteca creada por Krea muestra sus carpetas directamente.
+    #[test]
+    fn imported_folders_show_up_in_the_sidebar() {
+        let base = std::env::temp_dir().join(format!("krea-cats-{}-{}", std::process::id(), krea_core::db::now_ms()));
+        let shorts = base.join("Pack/Vertical_9x16_Shorts");
+        std::fs::create_dir_all(&shorts).unwrap();
+        std::fs::write(shorts.join("01_Lluvia.mp4"), b"v").unwrap();
+        let (lib, _rx) = Library::open(&base.join("data"), &base.join("cache")).unwrap();
+        let r = lib.add_root(&shorts).unwrap();
+        krea_core::scan::scan_root(&lib, &r, &|_, _| {}).unwrap();
+        let cats = categories(&lib).unwrap();
+        assert_eq!(cats.len(), 1);
+        assert_eq!(cats[0].name, "Vertical_9x16_Shorts");
+        assert!(cats[0].is_root && cats[0].parent_id.is_none());
+        assert_eq!(cats[0].count, 1);
+
+        lib.create_library(&base, "Krea", true).unwrap();
+        let cats = categories(&lib).unwrap();
+        assert!(cats.iter().any(|c| c.name == "Green Screen" && c.parent_id.is_none()), "carpetas de la biblioteca de Krea arriba");
+        assert!(!cats.iter().any(|c| c.name == "Krea"), "la carpeta «Krea» creada por Krea no se repite");
+        assert!(cats.iter().any(|c| c.name == "Vertical_9x16_Shorts" && c.is_root));
+        // Crear una carpeta sin elegir dónde: va a la biblioteca de Krea.
+        let d = parent_dir(&lib, None, None).unwrap();
+        assert_eq!(d, base.join("Krea"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

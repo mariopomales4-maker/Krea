@@ -469,3 +469,57 @@ fn which(bin: &str) -> Result<PathBuf, ()> {
         .and_then(|p| std::env::split_paths(&p).map(|d| d.join(bin)).find(|c| c.is_file()))
         .ok_or(())
 }
+
+/// Importar una carpeta que contiene otra que ya estaba en Krea: la absorbe sin perder nada
+/// (mismos ids, etiquetas, favoritos) y sin tocar los archivos del disco.
+#[test]
+fn linking_a_parent_folder_absorbs_the_inner_one() {
+    let e = env();
+    let pack = e.root.join("Pack Minecraft");
+    write(&pack.join("Vertical/01_Lluvia.mp4"), b"v1");
+    write(&pack.join("Vertical/02_Barrido.mp4"), b"v2");
+    write(&pack.join("Horizontal/01_Lluvia_16x9.mp4"), b"h1");
+    let lib = open(&e);
+    let inner = lib.add_root(&pack.join("Vertical")).unwrap();
+    scan::scan_root(&lib, &inner, &|_, _| {}).unwrap();
+    let id = id_of(&lib, "01_Lluvia.mp4");
+    lib.update_asset(&[id], &AssetPatch { favorite: Some(true), ..Default::default() }).unwrap();
+    lib.add_tags(&[id], &["lluvia".into()]).unwrap();
+    let folder_before = lib.detail(id).unwrap().row.folder_id;
+
+    // Una carpeta de dentro de otra que ya está: se rechaza con un mensaje claro.
+    assert!(lib.add_root(&pack.join("Vertical")).is_err());
+
+    let outer = lib.add_root(&pack).unwrap();
+    assert_eq!(lib.roots().len(), 1, "la carpeta de dentro pasa a formar parte de la nueva");
+    scan::scan_root(&lib, &outer, &|_, _| {}).unwrap();
+    assert_eq!(lib.count(&q_all()).unwrap(), 3);
+    let d = lib.detail(id).unwrap();
+    assert_eq!(d.folder_rel, "Vertical");
+    assert_eq!(d.row.folder_id, folder_before, "la carpeta conserva su id");
+    assert!(d.row.favorite);
+    assert_eq!(d.tags, vec!["lluvia".to_string()]);
+    assert_eq!(find(&lib, "lluvia").len(), 2);
+    assert!(pack.join("Vertical/01_Lluvia.mp4").exists(), "no se mueve nada en el disco");
+
+    // Mover entre las carpetas importadas = mover en el Explorador.
+    let src = pack.join("Vertical/01_Lluvia.mp4");
+    let rep = lib.transfer(&[src.clone()], &pack.join("Horizontal"), Mode::Move, OnConflict::Ask, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert_eq!(rep.done, 1, "{rep:?}");
+    assert!(!src.exists() && pack.join("Horizontal/01_Lluvia.mp4").exists());
+    assert_eq!(lib.detail(id).unwrap().folder_rel, "Horizontal");
+    assert!(lib.list_roots().unwrap().iter().all(|r| !r.created), "es una carpeta del usuario, no una biblioteca creada por Krea");
+}
+
+#[test]
+fn created_library_is_remembered() {
+    let e = env();
+    let lib = open(&e);
+    lib.create_library(&e.root, "Krea", true).unwrap();
+    let other = e.root.join("Mis sonidos");
+    std::fs::create_dir_all(&other).unwrap();
+    lib.add_root(&other).unwrap();
+    let roots = lib.list_roots().unwrap();
+    assert_eq!(roots.iter().filter(|r| r.created).count(), 1);
+    assert!(roots.iter().find(|r| r.name == "Mis sonidos").is_some_and(|r| !r.created));
+}

@@ -31,11 +31,12 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
     }
   };
   const useExisting = async () => {
-    const dir = await openDialog({ directory: true, title: 'Elige la carpeta donde tienes tus recursos' });
-    if (typeof dir !== 'string') return;
+    const picked = await openDialog({ directory: true, multiple: true, title: 'Elige las carpetas donde tienes tus recursos' });
+    const dirs = typeof picked === 'string' ? [picked] : (picked ?? []);
+    if (!dirs.length) return;
     setBusy(true);
     try {
-      await v2.addRoot(dir);
+      for (const dir of dirs) await v2.addRoot(dir);
       await reload();
     } catch (e) {
       ui.toast('error', 'No se pudo usar esa carpeta', { detail: errorMessage(e) });
@@ -60,13 +61,13 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
       </div>
       {roots.length === 0 ? (
         <div className="setup-grid">
-          <button className="setup-option" disabled={busy} onClick={create}>
-            <b>Crear una biblioteca nueva (recomendado)</b>
-            <span className="small muted">Krea crea la carpeta «Krea» con Green Screen, Efectos de sonido, Música, Imágenes y PNG, Modelos 3D… Puedes renombrarlas cuando quieras.</span>
-          </button>
           <button className="setup-option" disabled={busy} onClick={useExisting}>
-            <b>Usar una carpeta que ya tengo</b>
-            <span className="small muted">Krea muestra tus subcarpetas tal cual. No copia ni mueve nada al elegirla. Solo vigila esa carpeta, nunca todo el disco.</span>
+            <b>Usar mis carpetas (recomendado)</b>
+            <span className="small muted">Elige las carpetas donde ya tienes tus recursos. Aparecen tal cual en Krea: no se copia ni se mueve nada. Lo que muevas en Krea se mueve en el Explorador.</span>
+          </button>
+          <button className="setup-option" disabled={busy} onClick={create}>
+            <b>Crear una biblioteca nueva</b>
+            <span className="small muted">Krea crea la carpeta «Krea» con Green Screen, Efectos de sonido, Música, Imágenes y PNG, Modelos 3D… Puedes renombrarlas cuando quieras.</span>
           </button>
         </div>
       ) : (
@@ -77,6 +78,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
               <span className="muted small">{r.files} recurso(s)</span>
             </div>
           ))}
+          <button className="btn small" disabled={busy} onClick={useExisting}>Añadir otra carpeta…</button>
         </div>
       )}
       <LegacyPanel compact roots={roots} />

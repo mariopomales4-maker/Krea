@@ -12,7 +12,7 @@ import type {
   ImportProgress, LibraryCounts, LibraryQuery, SyncRoot, SyncSummary, TagInfo,
 } from '../shared/types';
 import { call, on, v2, type RootDto } from './lib/v2';
-import dragIconUrl from '../build-assets/drag.png';
+import { clearInternalDrag, startSystemDrag } from './lib/drag';
 
 import { KREA_BASE } from './lib/base';
 
@@ -87,18 +87,6 @@ async function getSettings(): Promise<AppSettings> {
 
 // ---------------------------------------------------------------- arrastre
 
-let dragIcon: string | null = null;
-async function dragIconData(): Promise<string> {
-  if (dragIcon) return dragIcon;
-  const blob = await (await fetch(dragIconUrl)).blob();
-  dragIcon = await new Promise<string>((res) => {
-    const r = new FileReader();
-    r.onload = () => res(String(r.result));
-    r.readAsDataURL(blob);
-  });
-  return dragIcon;
-}
-
 const dragSkippedListeners = new Set<(items: { id: number; name: string; reason: string }[]) => void>();
 
 /**
@@ -144,13 +132,18 @@ function installDropBridge() {
  */
 function installDragOutBridge() {
   let press: { x: number; y: number; el: Element } | null = null;
+  const fire = (el: Element, x: number, y: number) => {
+    press = null;
+    el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: new DataTransfer() }));
+  };
   window.addEventListener(
     'dragstart',
     (e) => {
-      if (e.isTrusted) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-      }
+      if (!e.isTrusted) return;
+      // Nunca arrastre HTML: si el navegador lo empieza antes que nosotros, se cancela y se usa el del sistema.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (press) fire(press.el, e.clientX, e.clientY);
     },
     true,
   );
@@ -159,8 +152,14 @@ function installDragOutBridge() {
     (e) => {
       press = null;
       if (e.button !== 0) return;
-      const el = (e.target as Element | null)?.closest?.('[data-krea-drag][draggable="true"]');
-      if (el && !(e.target as Element).closest('button, input, select, textarea, a')) press = { x: e.clientX, y: e.clientY, el };
+      clearInternalDrag(); // por si un arrastre anterior no avisó de su final
+      const t = e.target as Element | null;
+      const el = t?.closest?.('[data-krea-drag]');
+      if (!el || el.getAttribute('draggable') === 'false') return;
+      // Un botón o campo DENTRO de lo arrastrable (reproducir, favorito…) no empieza un arrastre.
+      const control = t!.closest('button, input, select, textarea, a');
+      if (control && control !== el && el.contains(control)) return;
+      press = { x: e.clientX, y: e.clientY, el };
     },
     true,
   );
@@ -172,14 +171,19 @@ function installDragOutBridge() {
         press = null;
         return;
       }
-      if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) < 6) return;
-      const el = press.el;
-      press = null;
-      el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY, dataTransfer: new DataTransfer() }));
+      if (Math.abs(e.clientX - press.x) + Math.abs(e.clientY - press.y) < 5) return;
+      fire(press.el, e.clientX, e.clientY);
     },
     true,
   );
   window.addEventListener('mouseup', () => (press = null), true);
+}
+
+/** Arrastrar una carpeta de la barra lateral: a otra carpeta de Krea (mover) o a otro programa. */
+export function dragFolder(id: number) {
+  const c = cats.find((x) => x.id === id);
+  if (!c?.path) return;
+  void startSystemDrag([c.path], { kind: 'folder', id }).catch(reportDragError);
 }
 
 function reportDragError(err: unknown) {
@@ -333,7 +337,7 @@ const api: KreaApi = {
       return Array.isArray(r) ? r : r ? [r] : [];
     },
     pathsForFiles: (files) => (files.length ? lastDropPaths.slice() : []),
-    start: (opts: ImportOptions) => call<string>('import_start', { opts: { ...opts, mode: opts.mode === 'copy' ? 'copy' : 'move', preserveStructure: opts.preserveStructure ?? true } }),
+    start: (opts: ImportOptions) => call<string>('import_start', { opts: { ...opts, mode: opts.mode === 'move' ? 'move' : 'copy', preserveStructure: opts.preserveStructure ?? true } }),
     cancel: (jobId) => call<boolean>('fs_cancel', { job: jobId }),
     onProgress: (cb) => on<ImportProgress>('krea://import-progress', (p) => cb({ ...p, mode: (p.mode as string) === 'move' ? 'reference' : 'copy' })),
   },
@@ -369,17 +373,13 @@ const api: KreaApi = {
     },
     startDrag(ids, withDependencies) {
       void (async () => {
-        // El icono ya está precargado: entre el gesto y el arrastre del sistema pasa muy poco tiempo
-        // (el botón del ratón sigue pulsado).
-        const [check, image] = await Promise.all([
-          call<{ files: string[]; unavailable: { id: number; name: string; reason: string }[] }>('files_drag_check', { ids, withDependencies: !!withDependencies, markUsed: true }),
-          dragIconData(),
-        ]);
+        const check = await call<{ files: string[]; unavailable: { id: number; name: string; reason: string }[] }>('files_drag_check', { ids, withDependencies: !!withDependencies, markUsed: false });
         if (check.unavailable.length) dragSkippedListeners.forEach((l) => l(check.unavailable));
         if (!check.files.length) return;
-        const onEvent = new Channel<unknown>();
-        onEvent.onmessage = () => undefined;
-        await call('plugin:drag|start_drag', { item: check.files, image, options: { mode: 'copy' }, onEvent });
+        // Soltado en otro programa (Premiere, DaVinci…) = «usado»; soltado en una carpeta de Krea = mover.
+        await startSystemDrag(check.files, { kind: 'assets', ids }, () => {
+          void call('files_drag_check', { ids, withDependencies: false, markUsed: true }).catch(() => undefined);
+        });
       })().catch(reportDragError);
     },
     dragCheck: (ids, withDependencies) => call('files_drag_check', { ids, withDependencies: !!withDependencies }),
@@ -524,7 +524,6 @@ export let lastMoveReport: import('./lib/v2').OpReport | null = null;
 window.krea = api;
 installDropBridge();
 installDragOutBridge();
-void dragIconData().catch(() => undefined);
 // Datos iniciales que la API necesita (raíz única y carpetas).
 void api.app.info().catch(() => undefined);
 void refreshCats().catch(() => undefined);

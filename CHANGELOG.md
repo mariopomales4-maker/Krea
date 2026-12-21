@@ -2,6 +2,21 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado: [SemVer](https://semver.org/lang/es/).
 
+## [2.0.3] — 2026-12-21
+
+### Corregido
+- **Arrastrar desde Krea no funcionaba en la versión instalada** (ni a Premiere/DaVinci ni a las carpetas de Krea). El icono del arrastre se leía de una forma que las reglas de seguridad de la app bloquean («Failed to fetch»), y el arrastre se cancelaba antes de empezar. Ahora el icono va incluido directamente y el arrastre nunca depende de él.
+- **«Referenciar originales» movía los archivos.** Al importar con esa opción (la marcada por defecto), los archivos se movían a la carpeta de Krea en vez de quedarse donde estaban. Ya no ocurre: nada cambia de sitio sin que lo elijas expresamente.
+- Mover carpetas arrastrándolas en la barra lateral no funcionaba en Windows.
+
+### Cambiado
+- **Tus carpetas, tal cual.** Cada carpeta que importas aparece en la barra lateral con su nombre y sus subcarpetas, sin copiar ni mover nada (aunque sea una sola carpeta y no tenga subcarpetas). Si importas una carpeta que contiene otra que ya estaba en Krea, la absorbe sin perder etiquetas ni favoritos.
+- **Importar:** las carpetas se añaden tal cual (recomendado) o se copian a una carpeta de Krea; los archivos sueltos se copian (o se mueven, si lo eliges) a la carpeta que elijas.
+- Arrastra recursos a una carpeta, o una carpeta dentro de otra, y se mueven en el Explorador. Arrastra a Premiere, DaVinci o el Explorador y llegan los archivos originales (siempre como copia: soltar en el Explorador nunca te quita el archivo de Krea).
+- Barra lateral: «+» → «Añadir carpetas de tu PC…»; clic derecho en una carpeta añadida → «Abrir en el Explorador» o «Quitar de Krea (no se borra nada)».
+- Primer arranque: «Usar mis carpetas» es ahora la opción recomendada y se pueden elegir varias.
+- Nueva prueba automática en un Windows real: arrastra con el ratón a otro programa, a una carpeta y una carpeta dentro de otra, y comprueba el disco.
+
 ## [2.0.2] — 2026-12-21
 
 ### Corregido

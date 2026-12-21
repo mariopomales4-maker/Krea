@@ -165,6 +165,11 @@ export interface Category {
   section: CategorySection;
   chroma: boolean; // efectivo: propio o heredado de la carpeta principal
   ownChroma: boolean;
+  /** Krea 2: carpeta real en el disco. */
+  path?: string;
+  rootId?: number;
+  /** Krea 2: carpeta que el usuario añadió a Krea (se queda donde está en su PC). */
+  isRoot?: boolean;
 }
 
 export interface Collection {
@@ -198,7 +203,8 @@ export interface BulkEdit {
 
 // ---------- Importación ----------
 
-export type ImportMode = 'reference' | 'copy';
+/** reference: las carpetas se añaden tal cual (los archivos sueltos se copian); copy / move: a una carpeta de Krea. */
+export type ImportMode = 'reference' | 'copy' | 'move';
 
 export interface ImportOptions {
   paths: string[];

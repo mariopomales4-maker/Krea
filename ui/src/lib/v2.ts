@@ -46,6 +46,18 @@ export interface RootDto {
   watch: boolean;
   files: number;
   folderId: number | null;
+  /** Biblioteca creada por Krea (sus carpetas se muestran directamente). */
+  created?: boolean;
+}
+
+/** Qué es cada cosa que se va a importar (ver import_inspect). */
+export interface InspectItem {
+  path: string;
+  name: string;
+  isDir: boolean;
+  status: 'new' | 'inside' | 'missing';
+  folderId: number | null;
+  absorbs: string[];
 }
 
 export interface Conflict {
@@ -122,6 +134,7 @@ export const newJob = (p: string) => `${p}-${Date.now()}-${++jobSeq}`;
 export const v2 = {
   roots: () => call<RootDto[]>('roots_list'),
   addRoot: (path: string) => call<void>('root_add', { path }),
+  inspect: (paths: string[]) => call<InspectItem[]>('import_inspect', { paths }),
   createLibrary: (parent: string, name: string, withFolders: boolean) => call<void>('root_create', { parent, name, withFolders }),
   removeRoot: (id: number) => call<void>('root_remove', { id }),
   setRootWatch: (id: number, on: boolean) => call<void>('root_set_watch', { id, on }),

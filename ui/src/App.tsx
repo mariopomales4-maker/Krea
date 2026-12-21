@@ -29,7 +29,8 @@ import { ModelThumbnailBaker } from './components/players/ModelThumbnailBaker';
 import { WelcomeDialog } from './components/WelcomeDialog';
 import { MusicQueueChip, OrganizeMusicDialog, OrganizeProgressPanel } from './components/OrganizeMusic';
 import { useDebounced } from './lib/hooks';
-import { pathLabel } from './lib/folders';
+import { pathLabel, pathOf } from './lib/folders';
+import { consumeInternalDrag, internalDrag } from './lib/drag';
 import { errorMessage } from './lib/format';
 import { getNowPlaying, pauseAll, releaseAll, requestPlay, togglePlay, togglePlayback } from './lib/media-bus';
 import { call, reportText, v2 } from './lib/v2';
@@ -131,6 +132,8 @@ export interface Actions {
   exportModel(id: number): Promise<void>;
   /** Organización dentro de Krea: nunca mueve ni borra archivos del disco. */
   moveToFolder(ids: number[], folderId: number | null): Promise<void>;
+  /** Mueve una carpeta dentro de otra (de verdad, en el disco). */
+  moveFolderInto(id: number, parentId: number): Promise<void>;
   createFolder(parentId: number | null, section?: 'media' | '3d'): Promise<void>;
   renameFolder(id: number): Promise<void>;
   deleteFolder(id: number): Promise<void>;
@@ -209,8 +212,6 @@ export function App() {
   const [organizeProgress, setOrganizeProgress] = useState<OrganizeProgress | null>(null);
   const [musicPending, setMusicPending] = useState(0);
   const [syncing, setSyncing] = useState(false);
-  const internalDrag = useRef(false);
-  const internalDragIds = useRef<number[]>([]);
   const queryToken = useRef(0);
 
   const debouncedText = useDebounced(text, 160);
@@ -603,9 +604,24 @@ export function App() {
     removeFromTray: (ids) => persistTray(tray.filter((id) => !ids.includes(id))),
     clearTray: () => persistTray([]),
     dragFiles: (ids, withDependencies) => {
-      internalDrag.current = true;
-      internalDragIds.current = ids;
       api.files.startDrag(ids, withDependencies);
+    },
+    moveFolderInto: async (id, parentId) => {
+      const c = categories.find((x) => x.id === id);
+      if (!c || id === parentId || pathOf(categories, parentId).some((x) => x.id === id)) return;
+      if (c.isRoot) {
+        ui.toast('info', 'Esta carpeta se queda donde está en tu PC', {
+          detail: 'Las carpetas que añadiste a Krea solo se pueden ordenar. Para moverla, hazlo en el Explorador y vuelve a añadirla.',
+        });
+        return;
+      }
+      releaseAll();
+      let done = false;
+      await run(async () => {
+        await api.categories.move(id, parentId);
+        done = true;
+      }, `«${c.name}» movida a «${pathLabel(categories, parentId)}» (también en el Explorador)`);
+      if (done) actionsRef.current.setExpanded([...new Set([...(uiPrefs?.expanded ?? []), parentId])]);
     },
     moveToFolder: async (ids, folderId) => {
       if (!ids.length) return;
@@ -755,26 +771,29 @@ export function App() {
       const paths = await run(() => (kind === 'files' ? api.importer.pickFiles() : api.importer.pickFolders()));
       if (paths?.length) setImportPaths(paths);
     },
-    markInternalDrag: () => {
-      internalDrag.current = true;
-    },
+    markInternalDrag: () => undefined,
     run,
   };
 
-  // Soltar archivos y carpetas desde Windows
+  // Soltar en Krea: archivos y carpetas desde Windows (importar) o recursos y carpetas de la propia Krea
+  // sobre una carpeta (mover de verdad en el disco). Todo llega como arrastre del sistema (ver lib/drag.ts).
+  const catsRef = useRef(categories);
+  catsRef.current = categories;
   useEffect(() => {
     let depth = 0;
     const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+    // Los eventos de arrastre «de verdad» del navegador (isTrusted) solo sirven para aceptar el soltar
+    // (Linux); lo que se hace al soltar llega una sola vez desde Tauri como evento sintético (bridge.ts).
     const onEnter = (e: DragEvent) => {
-      if (!hasFiles(e) || internalDrag.current) return;
+      if (e.isTrusted || !hasFiles(e) || internalDrag()) return;
       depth++;
       setDropActive(true);
     };
-    const onLeave = () => {
+    const onLeave = (e: DragEvent) => {
+      if (e.isTrusted) return;
       depth = Math.max(0, depth - 1);
       if (depth === 0) setDropActive(false);
     };
-    // Arrastrar recursos de Krea sobre una carpeta (barra lateral, tarjeta de carpeta o ruta) = mover dentro de Krea.
     let hoverEl: Element | null = null;
     const folderTarget = (e: DragEvent) => (e.target instanceof Element ? e.target.closest('[data-folder-id]') : null);
     const setHover = (el: Element | null) => {
@@ -783,13 +802,24 @@ export function App() {
       hoverEl = el;
       hoverEl?.classList.add('drop-hover');
     };
+    /** Se puede soltar la carpeta `id` en `t` (no en sí misma ni dentro de sus subcarpetas). */
+    const folderOk = (id: number, t: Element) => {
+      const raw = t.getAttribute('data-folder-id');
+      if (!raw || raw === 'none') return false;
+      const target = Number(raw);
+      return target !== id && !pathOf(catsRef.current, target).some((c) => c.id === id);
+    };
     const onOver = (e: DragEvent) => {
-      if (internalDrag.current) {
-        const t = folderTarget(e);
+      const d = internalDrag();
+      if (d) {
+        let t = folderTarget(e);
+        if (t && d.kind === 'folder' && !folderOk(d.id, t)) t = null;
         setHover(t);
         if (t) {
           e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          // «copy» es lo único que permite el arrastre (para que soltar en el Explorador nunca mueva
+          // tus archivos); el «mover» lo hace Krea al recibirlo.
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
         }
         return;
       }
@@ -797,39 +827,33 @@ export function App() {
     };
     const onDrop = (e: DragEvent) => {
       e.preventDefault();
+      if (e.isTrusted) return;
       depth = 0;
       setDropActive(false);
-      if (internalDrag.current) {
+      const d = internalDrag();
+      if (d) {
         const t = folderTarget(e);
         setHover(null);
-        internalDrag.current = false;
-        if (t) {
-          const raw = t.getAttribute('data-folder-id');
-          actionsRef.current.moveToFolder(internalDragIds.current, raw === 'none' ? null : Number(raw));
-        }
+        consumeInternalDrag(); // soltado en Krea: no cuenta como «usado» en otro programa
+        if (!t) return;
+        const raw = t.getAttribute('data-folder-id');
+        if (d.kind === 'assets') actionsRef.current.moveToFolder(d.ids, raw === 'none' ? null : Number(raw));
+        else if (folderOk(d.id, t)) void actionsRef.current.moveFolderInto(d.id, Number(raw));
         return;
       }
       const files = Array.from(e.dataTransfer?.files ?? []);
       const paths = api.importer.pathsForFiles(files);
       if (paths.length) setImportPaths(paths);
     };
-    const clearInternal = (e: MouseEvent) => {
-      if (e.buttons === 0) {
-        internalDrag.current = false;
-        setHover(null);
-      }
-    };
     window.addEventListener('dragenter', onEnter);
     window.addEventListener('dragleave', onLeave);
     window.addEventListener('dragover', onOver);
     window.addEventListener('drop', onDrop);
-    window.addEventListener('mousemove', clearInternal);
     return () => {
       window.removeEventListener('dragenter', onEnter);
       window.removeEventListener('dragleave', onLeave);
       window.removeEventListener('dragover', onOver);
       window.removeEventListener('drop', onDrop);
-      window.removeEventListener('mousemove', clearInternal);
     };
   }, []);
 

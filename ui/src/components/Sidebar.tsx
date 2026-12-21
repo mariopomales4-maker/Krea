@@ -6,18 +6,25 @@ import { IconAlert, IconChroma, IconClock, IconCollection, IconCopy, IconCube, I
 import type { Category, CategorySection } from '../../shared/types';
 import { useEffect, useState, type DragEvent, type MouseEvent, type ReactNode } from 'react';
 import { pathOf } from '../lib/folders';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { consumeInternalDrag, internalDrag } from '../lib/drag';
+import { dragFolder } from '../bridge';
+import { call, v2 } from '../lib/v2';
+import { errorMessage } from '../lib/format';
 
 const api = window.krea;
 const PALETTE = ['#e11d2e', '#f97316', '#f59e0b', '#eab308', '#84cc16', '#22c55e', '#06b6d4', '#3b82f6', '#1d4ed8', '#a855f7', '#ec4899', '#9ca3af'];
 
 type DropPos = 'before' | 'after' | 'inside';
-const FOLDER_MIME = 'application/x-krea-folder';
-const isFolderDrag = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes(FOLDER_MIME);
+const folderDragId = () => {
+  const d = internalDrag();
+  return d?.kind === 'folder' ? d.id : null;
+};
 
 function NavItem(p: {
   active: boolean; icon?: ReactNode; dot?: string; label: string; count?: number; badge?: ReactNode; onClick: () => void;
   onContext?: (e: MouseEvent) => void; warn?: boolean; depth?: number; folderId?: number | 'none'; caret?: 'open' | 'closed' | null; onCaret?: () => void;
-  dnd?: { drop: DropPos | null; onStart: (e: DragEvent) => void; onOver: (e: DragEvent) => void; onLeave: () => void; onDrop: (e: DragEvent) => void; onEnd: () => void };
+  dnd?: { drop: DropPos | null; onStart: (e: DragEvent) => void; onOver: (e: DragEvent) => void; onLeave: (e: DragEvent) => void; onDrop: (e: DragEvent) => void; onEnd: () => void };
 }) {
   return (
     <button
@@ -25,6 +32,7 @@ function NavItem(p: {
       onClick={p.onClick}
       onContextMenu={p.onContext}
       draggable={!!p.dnd}
+      data-krea-drag={p.dnd ? '' : undefined}
       onDragStart={p.dnd?.onStart}
       onDragOver={p.dnd?.onOver}
       onDragLeave={p.dnd?.onLeave}
@@ -80,7 +88,25 @@ export function Sidebar() {
   const categoryMenu = (e: MouseEvent, c: Category) => {
     const { id } = c;
     e.preventDefault();
+    const reveal = c.path ? [{ label: 'Abrir en el Explorador', onClick: () => actions.run(() => call('files_reveal', { id: null, path: c.path })) }] : [];
+    if (c.isRoot) {
+      ui.menu(e, [
+        ...reveal,
+        { label: 'Crear subcarpeta…', onClick: () => { setExpanded((x) => new Set([...x, id])); actions.createFolder(id); } },
+        { label: 'Subir', onClick: () => nudge(c, -1) },
+        { label: 'Bajar', onClick: () => nudge(c, 1) },
+        {
+          label: c.ownChroma ? 'Quitar la vista previa de chroma key' : 'Mostrar la vista previa de chroma key',
+          onClick: () => actions.run(() => api.categories.setChroma(id, !c.ownChroma)),
+        },
+        { label: 'Color', submenu: PALETTE.map((col) => ({ label: col, onClick: () => actions.run(() => api.categories.recolor(id, col)) })) },
+        { separator: true },
+        { label: 'Quitar de Krea (no se borra nada)…', danger: true, onClick: () => void unlinkRoot(c) },
+      ]);
+      return;
+    }
     ui.menu(e, [
+      ...reveal,
       { label: 'Crear subcarpeta…', onClick: () => { setExpanded((x) => new Set([...x, id])); actions.createFolder(id); } },
       { label: 'Subir', onClick: () => nudge(c, -1) },
       { label: 'Bajar', onClick: () => nudge(c, 1) },
@@ -91,10 +117,44 @@ export function Sidebar() {
             onClick: () => actions.run(() => api.categories.setChroma(id, !c.ownChroma)),
           }]
         : []),
-      { label: 'Color', submenu: PALETTE.map((c) => ({ label: c, onClick: () => actions.run(() => api.categories.recolor(id, c)) })) },
+      { label: 'Color', submenu: PALETTE.map((col) => ({ label: col, onClick: () => actions.run(() => api.categories.recolor(id, col)) })) },
       { separator: true },
       { label: c.parentId ? 'Eliminar subcarpeta…' : 'Eliminar categoría…', danger: true, onClick: () => actions.deleteFolder(id) },
     ]);
+  };
+
+  /** Quitar una carpeta añadida: Krea deja de mostrarla; los archivos siguen en tu PC. */
+  const unlinkRoot = async (c: Category) => {
+    const ok = await ui.confirm({
+      title: `Quitar «${c.name}» de Krea`,
+      message: (
+        <>
+          Krea dejará de mostrar esta carpeta. <b>No se borra ni se mueve ningún archivo</b>: sigue en tu PC en {c.path}.
+          <br />
+          Puedes volver a añadirla cuando quieras.
+        </>
+      ),
+      confirmLabel: 'Quitar de Krea',
+    });
+    if (!ok || c.rootId === undefined) return;
+    await actions.run(() => v2.removeRoot(c.rootId!), `«${c.name}» ya no está en Krea (los archivos siguen en tu PC)`);
+    if (nav.categoryId !== undefined && pathOf(categories, nav.categoryId ?? -1).some((x) => x.id === c.id)) actions.setNav({ view: 'all' });
+  };
+
+  /** Añadir carpetas de tu PC tal cual (no se copia ni se mueve nada). */
+  const linkFolders = async () => {
+    const picked = await openDialog({ directory: true, multiple: true, title: 'Elige las carpetas que quieres ver en Krea' });
+    const dirs = typeof picked === 'string' ? [picked] : (picked ?? []);
+    let added = 0;
+    for (const d of dirs) {
+      try {
+        await v2.addRoot(d);
+        added++;
+      } catch (err) {
+        ui.toast('error', 'No se pudo añadir la carpeta', { detail: errorMessage(err) });
+      }
+    }
+    if (added) ui.toast('ok', added === 1 ? 'Carpeta añadida a Krea' : `${added} carpetas añadidas a Krea`, { detail: 'Se quedan donde están. Lo que muevas en Krea se mueve en el Explorador.' });
   };
 
   const collectionMenu = (e: MouseEvent, id: number, name: string) => {
@@ -129,25 +189,67 @@ export function Sidebar() {
   };
 
   const newCategory = async (section: CategorySection) => {
-    const name = await ui.prompt({ title: section === '3d' ? 'Nueva categoría en 3D y texturas' : 'Nueva categoría', label: 'Nombre', confirmLabel: 'Crear' });
+    const name = await ui.prompt({ title: section === '3d' ? 'Nueva categoría en 3D y texturas' : 'Nueva carpeta', label: 'Nombre', confirmLabel: 'Crear' });
     if (name) actions.run(() => api.categories.create(name, PALETTE[Math.floor(Math.random() * PALETTE.length)], section));
   };
+  const addMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    ui.menu(e, [
+      { label: 'Añadir carpetas de tu PC…', onClick: () => void linkFolders() },
+      { label: 'Nueva carpeta…', onClick: () => void newCategory('media') },
+    ]);
+  };
+  // Las carpetas recién añadidas aparecen desplegadas (una sola vez; luego se respeta lo que elijas).
+  useEffect(() => {
+    const roots = categories.filter((c) => c.isRoot).map((c) => c.id);
+    if (!roots.length) return;
+    let seen: number[] = [];
+    try {
+      seen = JSON.parse(localStorage.getItem('krea.seenRoots') ?? '[]') as number[];
+    } catch {
+      seen = [];
+    }
+    const fresh = roots.filter((id) => !seen.includes(id));
+    if (!fresh.length) return;
+    setExpanded((x) => new Set([...x, ...fresh]));
+    try {
+      localStorage.setItem('krea.seenRoots', JSON.stringify([...seen, ...fresh]));
+    } catch {
+      /* sin almacenamiento: no pasa nada */
+    }
+  }, [categories]); // eslint-disable-line react-hooks/exhaustive-deps
   const hasKids = (id: number) => categories.some((x) => x.parentId === id);
   // Árbol: se muestran las carpetas cuyos antecesores están desplegados.
   const visible = (c: Category) => pathOf(categories, c.id).slice(0, -1).every((p) => expanded.has(p.id));
-  // ---- Reordenar el árbol arrastrando carpetas (también las predeterminadas) ----
-  // Solo reacciona a arrastres de CARPETAS: arrastrar recursos sobre una carpeta sigue moviéndolos a ella.
-  const [dragId, setDragId] = useState<number | null>(null);
+  // ---- Mover y ordenar carpetas arrastrándolas (arrastre del sistema, ver lib/drag.ts) ----
+  // Solo reacciona a arrastres de CARPETAS: los recursos soltados sobre una carpeta los mueve App.tsx.
   const [drop, setDrop] = useState<{ id: number; pos: DropPos } | null>(null);
+  useEffect(() => {
+    const end = () => setDrop(null);
+    window.addEventListener('krea-drag-end', end);
+    return () => window.removeEventListener('krea-drag-end', end);
+  }, []);
+  const byId = (id: number) => categories.find((x) => x.id === id);
   const isInside = (id: number, ancestor: number) => pathOf(categories, id).some((x) => x.id === ancestor);
   const siblingsOf = (c: Category) => categories.filter((x) => x.parentId === c.parentId && x.section === c.section);
-  const applyDrop = async (target: Category, pos: DropPos) => {
-    if (dragId === null || dragId === target.id || isInside(target.id, dragId)) return;
+  /** Dónde se puede soltar la carpeta `dragId` sobre `target` (null = no se puede). */
+  const dropPos = (dragId: number, target: Category, wanted: DropPos): DropPos | null => {
+    if (dragId === target.id || isInside(target.id, dragId)) return null;
+    const dragged = byId(dragId);
+    if (!dragged) return null;
+    // Las carpetas añadidas se quedan donde están en el PC: solo se ordenan entre ellas.
+    if (dragged.isRoot) return target.parentId === null ? (wanted === 'before' ? 'before' : 'after') : null;
+    // Encima de una carpeta añadida, siempre «dentro» (fuera no hay carpeta real donde ponerla).
+    if (target.isRoot) return 'inside';
+    return wanted;
+  };
+  const applyDrop = async (dragId: number, target: Category, pos: DropPos) => {
     let parentId: number | null, beforeId: number | null;
     if (pos === 'inside') {
+      const dragged = byId(dragId);
+      if (dragged && dragged.parentId !== target.id) return actions.moveFolderInto(dragId, target.id);
       parentId = target.id;
       beforeId = null;
-      if (!expanded.has(target.id)) toggle(target.id);
     } else {
       parentId = target.parentId;
       const sib = siblingsOf(target).filter((x) => x.id !== dragId);
@@ -159,37 +261,39 @@ export function Sidebar() {
   const dndFor = (c: Category) => ({
     drop: drop?.id === c.id ? drop.pos : null,
     onStart: (e: DragEvent) => {
-      e.dataTransfer.setData(FOLDER_MIME, String(c.id));
-      e.dataTransfer.effectAllowed = 'move';
-      setDragId(c.id);
+      e.preventDefault();
+      dragFolder(c.id);
     },
     onOver: (e: DragEvent) => {
-      if (!isFolderDrag(e) || dragId === null) return;
-      if (dragId === c.id || isInside(c.id, dragId)) {
-        setDrop(null);
-        return; // no se puede soltar dentro de sí misma
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = 'move';
+      const dragId = folderDragId();
+      if (dragId === null) return;
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
       const y = (e.clientY - r.top) / r.height;
-      const pos: DropPos = y < 0.3 ? 'before' : y > 0.7 ? 'after' : 'inside';
+      const pos = dropPos(dragId, c, y < 0.3 ? 'before' : y > 0.7 ? 'after' : 'inside');
+      e.stopPropagation(); // la barra lateral decide (antes, después o dentro)
+      if (!pos) {
+        setDrop(null);
+        return;
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
       if (drop?.id !== c.id || drop.pos !== pos) setDrop({ id: c.id, pos });
     },
-    onLeave: () => setDrop((d) => (d?.id === c.id ? null : d)),
+    onLeave: (e: DragEvent) => {
+      if (!e.nativeEvent.isTrusted) setDrop((d) => (d?.id === c.id ? null : d));
+    },
     onDrop: (e: DragEvent) => {
-      if (!isFolderDrag(e)) return;
+      const dragId = folderDragId();
+      if (dragId === null) return;
       e.preventDefault();
       e.stopPropagation();
-      const pos = drop?.id === c.id ? drop.pos : 'inside';
+      if (e.nativeEvent.isTrusted) return; // se procesa con el evento de Tauri (una sola vez)
+      consumeInternalDrag();
+      const pos = drop?.id === c.id ? drop.pos : dropPos(dragId, c, 'inside');
       setDrop(null);
-      void applyDrop(c, pos);
+      if (pos) void applyDrop(dragId, c, pos);
     },
-    onEnd: () => {
-      setDragId(null);
-      setDrop(null);
-    },
+    onEnd: () => setDrop(null),
   });
   /** Alternativa con teclado/ratón al arrastre: subir o bajar una posición. */
   const nudge = (c: Category, dir: -1 | 1) => {
@@ -247,8 +351,8 @@ export function Sidebar() {
         </div>
 
         <div className="nav-head">
-          <span>Categorías</span>
-          <button className="icon-btn tiny" title="Nueva categoría" onClick={() => newCategory('media')}>
+          <span>Carpetas</span>
+          <button className="icon-btn tiny" title="Añadir carpetas de tu PC o crear una carpeta" onClick={addMenu}>
             <IconPlus size={14} />
           </button>
         </div>

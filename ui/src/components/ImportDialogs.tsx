@@ -3,34 +3,82 @@ import type { ImportItemStatus, ImportProgress } from '../../shared/types';
 import { useApp } from '../App';
 import { Modal } from './Overlays';
 import { errorMessage } from '../lib/format';
-import { folderOptions, pathLabel } from '../lib/folders';
+import { folderOptions } from '../lib/folders';
+import { v2, type InspectItem } from '../lib/v2';
 import { IconAlert, IconCheck, IconX } from './Icons';
 
 const api = window.krea;
 
+/**
+ * Importar en Krea 2:
+ *  · CARPETAS → se añaden tal cual: se quedan donde están en tu PC y aparecen en la barra lateral.
+ *    Lo que muevas en Krea se mueve en el Explorador. (Opcional: copiarlas a una carpeta de Krea.)
+ *  · ARCHIVOS SUELTOS → se copian (o se mueven, si lo eliges) a la carpeta de Krea que elijas.
+ * Nunca se mueve nada de sitio sin que lo elijas expresamente.
+ */
 export function ImportDialog({ paths, onClose }: { paths: string[]; onClose: () => void }) {
   const { state, actions } = useApp();
   const s = state.settings;
-  const [mode, setMode] = useState(s?.importMode ?? 'reference');
+  const [items, setItems] = useState<InspectItem[] | null>(null);
+  const [hasCreated, setHasCreated] = useState(false);
+  const [folderMode, setFolderMode] = useState<'link' | 'copy'>(s?.importMode === 'copy' ? 'copy' : 'link');
+  const [fileMode, setFileMode] = useState<'copy' | 'move'>('copy');
   const [skipDup, setSkipDup] = useState(s?.skipDuplicates ?? false);
-  // Si estás dentro de una carpeta, se propone importar ahí.
-  const [category, setCategory] = useState<string>(typeof state.nav.categoryId === 'number' ? String(state.nav.categoryId) : 'auto');
-  const [preserve, setPreserve] = useState(true);
-  const [remember, setRemember] = useState(false);
+  const [category, setCategory] = useState<string>('');
   const [busy, setBusy] = useState(false);
 
-  const canPreserve = category !== 'auto' && category !== 'none';
+  useEffect(() => {
+    v2.inspect(paths).then(setItems).catch((err) => {
+      actions.run(async () => { throw new Error(errorMessage(err)); });
+      onClose();
+    });
+    v2.roots().then((r) => setHasCreated(r.some((x) => x.created))).catch(() => undefined);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const folders = (items ?? []).filter((i) => i.isDir && i.status === 'new');
+  const files = (items ?? []).filter((i) => !i.isDir && i.status === 'new');
+  const already = (items ?? []).filter((i) => i.status === 'inside');
+  const options = folderOptions(state.categories);
+  const needsDest = files.length > 0 || (folders.length > 0 && folderMode === 'copy');
+  // Destino por defecto: la carpeta abierta; si no, la automática (solo con biblioteca de Krea) o la primera.
+  useEffect(() => {
+    if (category) return;
+    if (typeof state.nav.categoryId === 'number') setCategory(String(state.nav.categoryId));
+    else if (hasCreated) setCategory('auto');
+    else if (options[0]) setCategory(String(options[0].id));
+  }, [hasCreated, options.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const destOk = !needsDest || (category !== '' && (category !== 'auto' || hasCreated));
+  const nothing = items !== null && !folders.length && !files.length;
+
   const start = async () => {
     setBusy(true);
     try {
-      if (remember) await actions.updateSettings({ importMode: mode, skipDuplicates: skipDup });
-      await api.importer.start({
-        paths,
-        mode,
-        skipDuplicates: skipDup,
-        ...(category === 'auto' ? {} : { categoryId: category === 'none' ? null : Number(category) }),
-        ...(canPreserve && preserve ? { preserveStructure: true } : {}),
-      });
+      let linked: InspectItem[] = [];
+      if (folders.length && folderMode === 'link') {
+        for (const f of folders) {
+          try {
+            await v2.addRoot(f.path);
+            linked = [...linked, f];
+          } catch (err) {
+            actions.run(async () => { throw new Error(`«${f.name}»: ${errorMessage(err)}`); });
+          }
+        }
+      }
+      const dest = category === 'auto' || category === '' ? {} : { categoryId: Number(category) };
+      const copyFolders = folderMode === 'copy' ? folders.map((f) => f.path) : [];
+      const byMode: Record<'copy' | 'move', string[]> = { copy: [...copyFolders], move: [] };
+      byMode[fileMode].push(...files.map((f) => f.path));
+      for (const mode of ['copy', 'move'] as const) {
+        if (!byMode[mode].length) continue;
+        await api.importer.start({ paths: byMode[mode], mode, skipDuplicates: skipDup, ...dest, ...(dest.categoryId !== undefined ? { preserveStructure: true } : {}) });
+      }
+      if (linked.length) {
+        actions.run(async () => undefined, linked.length === 1 ? `«${linked[0].name}» ya está en Krea` : `${linked.length} carpetas añadidas a Krea`);
+        // Abrir la carpeta recién añadida.
+        const cats = await api.categories.list().catch(() => []);
+        const first = cats.find((c) => c.isRoot && c.path === linked[0].path) ?? cats.find((c) => c.path === linked[0].path);
+        if (first) actions.setNav({ view: 'all', categoryId: first.id });
+      }
       onClose();
     } catch (err) {
       actions.run(async () => { throw new Error(errorMessage(err)); });
@@ -38,65 +86,120 @@ export function ImportDialog({ paths, onClose }: { paths: string[]; onClose: () 
     }
   };
 
+  const list = (xs: InspectItem[]) => (
+    <ul>
+      {xs.slice(0, 5).map((x) => <li key={x.path} title={x.path}>{x.path}</li>)}
+      {xs.length > 5 && <li className="muted">… y {xs.length - 5} más</li>}
+    </ul>
+  );
+
   return (
     <Modal
-      title="Importar recursos"
+      title="Importar a Krea"
       onClose={onClose}
       footer={
         <>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
-          <button className="btn primary" onClick={start} disabled={busy}>Importar</button>
+          <button className="btn ghost" onClick={onClose}>{nothing ? 'Cerrar' : 'Cancelar'}</button>
+          {!nothing && (
+            <button className="btn primary" onClick={start} disabled={busy || items === null || !destOk}>
+              {folders.length && folderMode === 'link' && !files.length ? 'Añadir a Krea' : 'Importar'}
+            </button>
+          )}
         </>
       }
     >
-      <div className="import-paths">
-        <div className="muted small">{paths.length} elemento(s) seleccionados. Las carpetas se recorren con todas sus subcarpetas.</div>
-        <ul>
-          {paths.slice(0, 6).map((p) => <li key={p} title={p}>{p}</li>)}
-          {paths.length > 6 && <li className="muted">… y {paths.length - 6} más</li>}
-        </ul>
-      </div>
-      <div className="radio-cards">
-        <label className={`radio-card ${mode === 'reference' ? 'on' : ''}`}>
-          <input type="radio" checked={mode === 'reference'} onChange={() => setMode('reference')} />
-          <div>
-            <strong>Referenciar originales</strong>
-            <p className="small muted">No se copia nada. Krea recuerda dónde está cada archivo. Si lo mueves, podrás relocalizarlo.</p>
+      {items === null && <div className="muted small">Revisando lo que soltaste…</div>}
+
+      {folders.length > 0 && (
+        <div className="import-paths">
+          <strong>{folders.length === 1 ? 'Carpeta' : `${folders.length} carpetas`}</strong>
+          {list(folders)}
+          <div className="radio-cards">
+            <label className={`radio-card ${folderMode === 'link' ? 'on' : ''}`}>
+              <input type="radio" checked={folderMode === 'link'} onChange={() => setFolderMode('link')} />
+              <div>
+                <strong>Añadir tal cual (recomendado)</strong>
+                <p className="small muted">
+                  No se copia ni se mueve nada: la carpeta se queda donde está y aparece en la barra lateral con sus subcarpetas.
+                  Lo que muevas en Krea se mueve en el Explorador, y al revés.
+                </p>
+              </div>
+            </label>
+            <label className={`radio-card ${folderMode === 'copy' ? 'on' : ''}`}>
+              <input type="radio" checked={folderMode === 'copy'} onChange={() => setFolderMode('copy')} />
+              <div>
+                <strong>Copiar dentro de una carpeta de Krea</strong>
+                <p className="small muted">Se hace una copia exacta en la carpeta que elijas abajo. Los originales no se tocan.</p>
+              </div>
+            </label>
           </div>
-        </label>
-        <label className={`radio-card ${mode === 'copy' ? 'on' : ''}`}>
-          <input type="radio" checked={mode === 'copy'} onChange={() => setMode('copy')} />
-          <div>
-            <strong>Copiar a la carpeta administrada</strong>
-            <p className="small muted">Se hace una copia exacta (sin recomprimir) en <span className="mono">{s?.managedDir}</span>. Los originales no se tocan.</p>
-          </div>
-        </label>
-      </div>
-      <label className="field">
-        <span>Carpeta de destino en Krea</span>
-        <select value={category} onChange={(e) => setCategory(e.target.value)}>
-          <option value="auto">Automática (según carpeta y nombre)</option>
-          <option value="none">Sin categoría</option>
-          {folderOptions(state.categories).map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
-        </select>
-      </label>
-      <label className={`check ${canPreserve ? '' : 'disabled'}`}>
-        <input type="checkbox" checked={canPreserve && preserve} disabled={!canPreserve} onChange={(e) => setPreserve(e.target.checked)} />
-        {canPreserve
-          ? <>Conservar la estructura de carpetas: se crearán las mismas subcarpetas dentro de «{pathLabel(state.categories, Number(category))}»</>
-          : 'Conservar la estructura de carpetas (elige primero una carpeta de destino)'}
-      </label>
-      {state.settings?.autoOrganizeMusic && (
-        <p className="tiny muted">Las canciones se colocarán en subcarpetas de Música según su ambiente cuando termine su análisis (se puede desactivar en Ajustes › Biblioteca).</p>
+          {folderMode === 'link' && folders.some((f) => f.absorbs.length) && (
+            <p className="tiny muted">
+              Dentro hay carpetas que ya estaban en Krea ({[...new Set(folders.flatMap((f) => f.absorbs))].join(', ')}): pasan a formar parte de esta, con sus etiquetas y favoritos.
+            </p>
+          )}
+        </div>
       )}
-      <label className="check">
-        <input type="checkbox" checked={skipDup} onChange={(e) => setSkipDup(e.target.checked)} />
-        Omitir archivos cuyo contenido ya está en la biblioteca (nunca se borra nada)
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-        Recordar estas opciones
-      </label>
+
+      {files.length > 0 && (
+        <div className="import-paths">
+          <strong>{files.length === 1 ? 'Archivo suelto' : `${files.length} archivos sueltos`}</strong>
+          {list(files)}
+          <div className="radio-cards">
+            <label className={`radio-card ${fileMode === 'copy' ? 'on' : ''}`}>
+              <input type="radio" checked={fileMode === 'copy'} onChange={() => setFileMode('copy')} />
+              <div>
+                <strong>Copiar</strong>
+                <p className="small muted">Los originales se quedan donde están.</p>
+              </div>
+            </label>
+            <label className={`radio-card ${fileMode === 'move' ? 'on' : ''}`}>
+              <input type="radio" checked={fileMode === 'move'} onChange={() => setFileMode('move')} />
+              <div>
+                <strong>Mover</strong>
+                <p className="small muted">Desaparecen de donde están ahora y pasan a la carpeta elegida.</p>
+              </div>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {needsDest && (
+        options.length === 0 && !hasCreated ? (
+          <p className="small">Para importar archivos sueltos, primero añade una carpeta a Krea (suelta una carpeta aquí o usa el «+» de la barra lateral).</p>
+        ) : (
+          <label className="field">
+            <span>Carpeta de Krea donde ponerlos</span>
+            <select value={category} onChange={(e) => setCategory(e.target.value)}>
+              {hasCreated && <option value="auto">Automática (Green Screen, Música… según el nombre)</option>}
+              {options.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            </select>
+          </label>
+        )
+      )}
+      {needsDest && (
+        <label className="check">
+          <input type="checkbox" checked={skipDup} onChange={(e) => setSkipDup(e.target.checked)} />
+          Omitir archivos cuyo contenido ya está en Krea (nunca se borra nada)
+        </label>
+      )}
+
+      {already.length > 0 && (
+        <div className="import-paths">
+          <div className="muted small">Ya {already.length === 1 ? 'está' : 'están'} en Krea:</div>
+          <ul>
+            {already.slice(0, 5).map((a) => (
+              <li key={a.path} title={a.path}>
+                {a.name}
+                {a.folderId !== null && (
+                  <button className="btn small ghost" onClick={() => { actions.setNav({ view: 'all', categoryId: a.folderId! }); onClose(); }}>Abrir</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {items !== null && items.some((i) => i.status === 'missing') && <p className="tiny muted">Algunos elementos ya no existen y se ignoran.</p>}
     </Modal>
   );
 }

@@ -52,6 +52,14 @@ jobs:
           Copy-Item target/release/krea.exe portable/Krea/Krea.exe
           Copy-Item target/release/ffmpeg.exe, target/release/ffprobe.exe portable/Krea/
           Compress-Archive portable/Krea Krea-portable-x64.zip -Force
+      - name: Prueba real de arrastre en Windows (ratón simulado)
+        shell: pwsh
+        run: ./scripts/e2e-drag-windows.ps1 -Exe target/release/krea.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Prueba-arrastre-Windows
+          path: e2e-out
       - name: Medir memoria y CPU del .exe en reposo
         shell: pwsh
         continue-on-error: true

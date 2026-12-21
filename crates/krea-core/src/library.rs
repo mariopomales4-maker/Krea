@@ -31,7 +31,13 @@ pub struct RootInfo {
     pub watch: bool,
     pub folder_id: Option<i64>,
     pub files: i64,
+    /// Biblioteca creada por Krea (con sus carpetas de siempre): en la barra lateral se muestran sus
+    /// carpetas directamente. Las carpetas del usuario, en cambio, aparecen tal cual con su nombre.
+    pub created: bool,
 }
+
+/// Ajuste con las claves (una por línea) de las bibliotecas que creó Krea.
+pub const CREATED_ROOTS_KEY: &str = "library.created";
 
 /// Cambios agrupados que se envían a la interfaz para refrescar solo lo necesario.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -171,6 +177,8 @@ impl Library {
         let c = self.r.lock();
         let roots = self.roots();
         let mut out = Vec::with_capacity(roots.len());
+        let created_keys: BTreeSet<String> =
+            db::get_setting(&c, CREATED_ROOTS_KEY)?.unwrap_or_default().lines().map(str::to_string).collect();
         for r in roots {
             let (watch, folder_id, files): (bool, Option<i64>, i64) = c.query_row(
                 "SELECT watch, (SELECT id FROM folders WHERE root_id = ?1 AND rel_key = ''),
@@ -179,12 +187,31 @@ impl Library {
                 [r.id],
                 |x| Ok((x.get::<_, i64>(0)? != 0, x.get(1)?, x.get(2)?)),
             )?;
-            out.push(RootInfo { id: r.id, path: r.path.display().to_string(), name: r.name.clone(), available: r.path.is_dir(), watch, folder_id, files });
+            // Bibliotecas creadas por Krea 2.0.0–2.0.2 (sin el ajuste): la carpeta «Krea» con las de siempre.
+            let created = created_keys.contains(&r.key) || {
+                let mut st = c.prepare_cached(
+                    "SELECT f.name FROM folders f JOIN folders p ON p.id = f.parent_id WHERE p.root_id = ?1 AND p.rel_key = ''",
+                )?;
+                let names: Vec<String> = st.query_map([r.id], |x| x.get(0))?.collect::<std::result::Result<_, _>>()?;
+                let defaults = names.iter().filter(|n| DEFAULT_FOLDERS.iter().any(|(d, _, _)| d.eq_ignore_ascii_case(n))).count();
+                r.name.eq_ignore_ascii_case("krea") && defaults >= 8
+            };
+            out.push(RootInfo {
+                id: r.id,
+                path: r.path.display().to_string(),
+                name: r.name.clone(),
+                available: r.path.is_dir(),
+                watch,
+                folder_id,
+                files,
+                created,
+            });
         }
         Ok(out)
     }
 
-    /// Añade una carpeta existente para que Krea la administre. No mueve ni copia nada.
+    /// Añade una carpeta del usuario tal cual (no copia ni mueve nada). Si contiene carpetas que ya
+    /// estaban en Krea, las absorbe: sus recursos conservan etiquetas, favoritos y notas.
     pub fn add_root(&self, path: &Path) -> Result<RootRef> {
         let meta = std::fs::metadata(path).map_err(|e| Error::io("Abrir la carpeta", path, e))?;
         if !meta.is_dir() {
@@ -192,34 +219,77 @@ impl Library {
         }
         let path = clean_path(path);
         let key = paths::abs_key(&path);
+        if path.parent().is_none() {
+            return Err(Error::Invalid("Elige una carpeta concreta, no una unidad entera: Krea solo vigila las carpetas que tú eliges.".into()));
+        }
+        let mut inner = Vec::new();
         for r in self.roots() {
             if r.key == key {
                 return Err(Error::Invalid(format!("«{}» ya está en Krea.", path.display())));
             }
             if paths::is_under(&key, &r.key) {
-                return Err(Error::Invalid(format!("Esta carpeta ya está dentro de «{}», que Krea administra.", r.path.display())));
+                return Err(Error::Invalid(format!("Esta carpeta ya está dentro de «{}», que ya está en Krea.", r.path.display())));
             }
             if paths::is_under(&r.key, &key) {
-                return Err(Error::Invalid(format!(
-                    "Esta carpeta contiene «{}», que ya está en Krea. Quita esa primero o elige otra.",
-                    r.path.display()
-                )));
+                inner.push(r);
             }
         }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+        let mut moved: Vec<i64> = Vec::new();
         let id = {
-            let c = self.w.lock();
-            let sort: i64 = c.query_row("SELECT COALESCE(MAX(sort), 0) + 1 FROM roots", [], |r| r.get(0))?;
-            c.execute(
+            let mut c = self.w.lock();
+            let tx = c.transaction()?;
+            let sort: i64 = match inner.iter().map(|r| r.id).min() {
+                // Ocupa el lugar de la carpeta que absorbe.
+                Some(first) => tx.query_row("SELECT sort FROM roots WHERE id = ?", [first], |r| r.get(0))?,
+                None => tx.query_row("SELECT COALESCE(MAX(sort), 0) + 1 FROM roots", [], |r| r.get(0))?,
+            };
+            tx.execute(
                 "INSERT INTO roots (path, path_key, name, added_at, sort) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![path.display().to_string(), key, name, db::now_ms(), sort],
             )?;
-            let id = c.last_insert_rowid();
-            c.execute("INSERT INTO folders (root_id, parent_id, rel, rel_key, name) VALUES (?1, NULL, '', '', ?2)", params![id, name])?;
+            let id = tx.last_insert_rowid();
+            tx.execute("INSERT INTO folders (root_id, parent_id, rel, rel_key, name) VALUES (?1, NULL, '', '', ?2)", params![id, name])?;
+            let new_root = RootRef { id, path: path.clone(), key: key.clone(), name: name.clone() };
+            let mut cs = ChangeSet::default();
+            for r in &inner {
+                let Some(prefix) = paths::rel_of(&path, &r.path).filter(|p| !p.is_empty()) else { continue };
+                let pkey = paths::key(&prefix);
+                let parent = crate::index::ensure_folder(&tx, &new_root, paths::parent_rel(&prefix), &mut cs)?;
+                tx.execute(
+                    "UPDATE folders SET root_id = ?1,
+                        rel = CASE WHEN rel = '' THEN ?2 ELSE ?2 || '/' || rel END,
+                        rel_key = CASE WHEN rel_key = '' THEN ?3 ELSE ?3 || '/' || rel_key END
+                     WHERE root_id = ?4",
+                    params![id, prefix, pkey, r.id],
+                )?;
+                tx.execute(
+                    "UPDATE folders SET parent_id = ?1, name = ?2 WHERE root_id = ?3 AND rel_key = ?4",
+                    params![parent, paths::file_name(&prefix), id, pkey],
+                )?;
+                let mut st = tx.prepare("SELECT id FROM assets WHERE root_id = ?")?;
+                moved.extend(st.query_map([r.id], |x| x.get::<_, i64>(0))?.collect::<std::result::Result<Vec<_>, _>>()?);
+                drop(st);
+                tx.execute(
+                    "UPDATE assets SET root_id = ?1, rel = ?2 || '/' || rel, rel_key = ?3 || '/' || rel_key WHERE root_id = ?4",
+                    params![id, prefix, pkey, r.id],
+                )?;
+                tx.execute("DELETE FROM roots WHERE id = ?", [r.id])?;
+            }
+            for a in &moved {
+                crate::index::fts_sync(&tx, *a)?;
+            }
+            tx.commit()?;
             id
         };
+        if !inner.is_empty() {
+            // Si alguna de las absorbidas la había creado Krea, la nueva ya no lo es (es del usuario).
+            let keys: Vec<String> = self.get_setting(CREATED_ROOTS_KEY)?.unwrap_or_default().lines().map(str::to_string).collect();
+            let kept: Vec<String> = keys.into_iter().filter(|k| !inner.iter().any(|r| &r.key == k)).collect();
+            self.set_setting(CREATED_ROOTS_KEY, &kept.join("\n"))?;
+        }
         self.reload_roots()?;
-        self.emit(ChangeSet { roots: true, ..Default::default() });
+        self.emit(ChangeSet { roots: true, tree: [id].into_iter().collect(), assets: moved.into_iter().collect(), ..Default::default() });
         self.root(id)
     }
 
@@ -235,6 +305,9 @@ impl Library {
             }
         }
         let root = self.add_root(&dir)?;
+        let mut keys: Vec<String> = self.get_setting(CREATED_ROOTS_KEY)?.unwrap_or_default().lines().map(str::to_string).collect();
+        keys.push(root.key.clone());
+        self.set_setting(CREATED_ROOTS_KEY, &keys.join("\n"))?;
         if with_folders {
             // Colores y chroma de las carpetas de siempre (como en Krea 1.5).
             let c = self.w.lock();
