@@ -1,11 +1,16 @@
-# Publicar una versión: crea la etiqueta vX.Y.Z (igual que "version" en src-tauri/tauri.conf.json)
-# y GitHub compila, prueba, firma y publica el instalador en Releases. Krea avisa sola a quien la tenga instalada.
+# Publicar una versión: en GitHub › Releases › «Draft a new release», crea la etiqueta vX.Y.Z (igual que
+# "version" en src-tauri/tauri.conf.json) y pulsa «Publish release». GitHub compila, prueba, firma y añade
+# el instalador a esa publicación. Krea avisa sola a quien la tenga instalada.
 name: Publicar versión
 
 on:
-  push:
-    tags: ['v*.*.*']
+  release:
+    types: [published]
   workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write

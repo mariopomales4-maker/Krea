@@ -7,7 +7,7 @@ El repositorio trae dos flujos de GitHub Actions:
 | Flujo | Cuándo se ejecuta | Qué hace |
 |---|---|---|
 | **Pruebas y compilación** (`ci.yml`) | Con cada cambio subido a `main` o `krea-v2-rust` | Ejecuta las pruebas en Windows y Linux, mide el rendimiento y genera un instalador de prueba. Descárgalo en *Actions › (ejecución) › Artifacts › Krea-Windows*. |
-| **Publicar versión** (`release.yml`) | Al crear una etiqueta `vX.Y.Z` | Ejecuta las pruebas, compila, **firma** y publica el instalador y la versión portable en *Releases*. Las copias de Krea 2 ya instaladas avisan solas. |
+| **Publicar versión** (`release.yml`) | Al publicar una versión `vX.Y.Z` en *Releases* | Ejecuta las pruebas, compila, **firma** y publica el instalador y la versión portable en *Releases*. Las copias de Krea 2 ya instaladas avisan solas. |
 
 ### 1. Secretos para firmar las actualizaciones (una sola vez)
 
