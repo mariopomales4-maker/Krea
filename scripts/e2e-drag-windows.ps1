@@ -22,11 +22,9 @@ $png = [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ
 cargo run --release -q -p krea-core --example addroot -- "$env:APPDATA\Krea\v2" "$env:LOCALAPPDATA\Krea\cache2" $pack
 if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar la biblioteca de prueba' }
 
-Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
+Add-Type -TypeDefinition @'
 using System;
-using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Threading;
 public static class W {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
@@ -35,26 +33,34 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
-  static void MoveTo(int x, int y) {
+  public static void MoveTo(int x, int y) {
     int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
     mouse_event(0x8001, x * 65535 / (w - 1), y * 65535 / (h - 1), 0, UIntPtr.Zero); // MOVE | ABSOLUTE
   }
-  public static void Drag(int x1, int y1, int x2, int y2) {
-    SetCursorPos(x1, y1); MoveTo(x1, y1); Thread.Sleep(200);
-    mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(150);   // botón abajo
-    for (int i = 1; i <= 8; i++) { MoveTo(x1 + i * 2, y1 + i); Thread.Sleep(40); }
-    Thread.Sleep(700); // Krea pide las rutas e inicia el arrastre del sistema
-    int n = 40;
-    for (int i = 1; i <= n; i++) { MoveTo(x1 + 16 + (x2 - x1 - 16) * i / n, y1 + 8 + (y2 - y1 - 8) * i / n); Thread.Sleep(35); }
-    for (int i = 0; i < 6; i++) { MoveTo(x2 + (i % 2), y2); Thread.Sleep(80); }
-    mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(1200);  // soltar
-  }
-  public static void Shot(string path) {
-    int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
-    using (var b = new Bitmap(w, h)) { using (var g = Graphics.FromImage(b)) g.CopyFromScreen(0, 0, 0, 0, b.Size); b.Save(path); }
-  }
+  public static void Down() { mouse_event(0x2, 0, 0, 0, UIntPtr.Zero); }
+  public static void Up() { mouse_event(0x4, 0, 0, 0, UIntPtr.Zero); }
 }
 '@
+Add-Type -AssemblyName System.Drawing
+function Drag([int]$x1, [int]$y1, [int]$x2, [int]$y2) {
+  [void][W]::SetCursorPos($x1, $y1); [W]::MoveTo($x1, $y1); Start-Sleep -Milliseconds 200
+  [W]::Down(); Start-Sleep -Milliseconds 150
+  for ($i = 1; $i -le 8; $i++) { [W]::MoveTo($x1 + $i * 2, $y1 + $i); Start-Sleep -Milliseconds 40 }
+  Start-Sleep -Milliseconds 700 # Krea pide las rutas e inicia el arrastre del sistema
+  $n = 40
+  for ($i = 1; $i -le $n; $i++) {
+    [W]::MoveTo([int]($x1 + 16 + ($x2 - $x1 - 16) * $i / $n), [int]($y1 + 8 + ($y2 - $y1 - 8) * $i / $n)); Start-Sleep -Milliseconds 35
+  }
+  for ($i = 0; $i -lt 6; $i++) { [W]::MoveTo($x2 + ($i % 2), $y2); Start-Sleep -Milliseconds 80 }
+  [W]::Up(); Start-Sleep -Milliseconds 1200 # soltar
+}
+function Shot([string]$path) {
+  $w = [W]::GetSystemMetrics(0); $h = [W]::GetSystemMetrics(1)
+  $b = [System.Drawing.Bitmap]::new($w, $h)
+  $g = [System.Drawing.Graphics]::FromImage($b)
+  $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
+  $g.Dispose(); $b.Save($path); $b.Dispose()
+}
 
 $sw = [W]::GetSystemMetrics(0); $sh = [W]::GetSystemMetrics(1)
 "Pantalla: ${sw}x${sh}"
@@ -122,15 +128,15 @@ function Screen($p) {
 $fail = @()
 $L = Layout
 "Disposición: $($L | ConvertTo-Json -Compress)"
-[W]::Shot("$out\0-inicio.png")
+Shot "$out\0-inicio.png"
 if (-not $L.cardA -or -not $L.B) { $fail += 'No se encontró la tarjeta o la carpeta en pantalla' }
 
 # 1) A otro programa (como Premiere).
 if ($L.cardA) {
   $from = Screen $L.cardA
-  [W]::Drag($from.X, $from.Y, $dropX + 130, $dropY + 120)
+  Drag $from.X $from.Y ($dropX + 130) ($dropY + 120)
   Start-Sleep 2
-  [W]::Shot("$out\1-a-otro-programa.png")
+  Shot "$out\1-a-otro-programa.png"
   if ((Test-Path "$root\dropped.txt") -and ((Get-Content "$root\dropped.txt") -match 'clip_a\.png')) { 'OK 1: el editor recibió el archivo: ' + (Get-Content "$root\dropped.txt") }
   else { $fail += '1: el otro programa no recibió el archivo' }
 }
@@ -139,9 +145,9 @@ if ($L.cardA) {
 $L = Layout
 if ($L.cardA -and $L.B) {
   $from = Screen $L.cardA; $to = Screen $L.B
-  [W]::Drag($from.X, $from.Y, $to.X, $to.Y)
+  Drag $from.X $from.Y $to.X $to.Y
   Start-Sleep 3
-  [W]::Shot("$out\2-a-carpeta.png")
+  Shot "$out\2-a-carpeta.png"
   if ((Test-Path "$pack\B\clip_a.png") -and -not (Test-Path "$pack\A\clip_a.png")) { 'OK 2: clip_a.png se movió a B en el disco' }
   else { $fail += '2: el archivo no se movió a la carpeta B' }
 }
@@ -150,9 +156,9 @@ if ($L.cardA -and $L.B) {
 $L = Layout
 if ($L.A -and $L.B) {
   $from = Screen $L.B; $to = Screen $L.A
-  [W]::Drag($from.X, $from.Y, $to.X, $to.Y)
+  Drag $from.X $from.Y $to.X $to.Y
   Start-Sleep 3
-  [W]::Shot("$out\3-carpeta-en-carpeta.png")
+  Shot "$out\3-carpeta-en-carpeta.png"
   if (Test-Path "$pack\A\B\clip_b.png") { 'OK 3: la carpeta B se movió dentro de A en el disco' }
   else { $fail += '3: la carpeta B no se movió dentro de A' }
 }
