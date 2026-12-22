@@ -81,8 +81,10 @@ $f.Add_DragDrop({ param($s, $e) [IO.File]::WriteAllLines('C:\e2e\dropped.txt', [
 Set-Content "$root\droptarget.ps1" $target
 $editor = Start-Process powershell.exe -ArgumentList '-NoProfile', '-STA', '-File', "$root\droptarget.ps1", $dropX, $dropY -PassThru
 
-# Krea con el depurador de WebView2 (solo en la prueba) para saber dónde está cada cosa en pantalla.
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+# Krea en modo de prueba: anota en su registro dónde está cada cosa en pantalla (KREA_E2E=1).
+$log = "$env:LOCALAPPDATA\Krea\logs\krea.log"
+Remove-Item $log -ErrorAction SilentlyContinue
+$env:KREA_E2E = '1'
 $krea = Start-Process $Exe -PassThru
 Start-Sleep 14
 $krea.Refresh()
@@ -90,35 +92,14 @@ $hwnd = $krea.MainWindowHandle
 "Ventana de Krea: $hwnd"
 [void][W]::SetWindowPos($hwnd, [IntPtr]::Zero, 0, 0, 1100, [Math]::Min(720, $sh - 40), 0x0040)
 [void][W]::SetForegroundWindow($hwnd)
-Start-Sleep 2
+Start-Sleep 3
 
-$page = (Invoke-RestMethod http://127.0.0.1:9222/json) | Where-Object { $_.type -eq 'page' } | Select-Object -First 1
-$wsUrl = $page.webSocketDebuggerUrl
-"Página: $($page.url)"
-function Eval([string]$expr) {
-  $ws = [System.Net.WebSockets.ClientWebSocket]::new()
-  $ws.ConnectAsync([Uri]$wsUrl, [Threading.CancellationToken]::None).Wait()
-  $msg = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $expr; returnByValue = $true; awaitPromise = $true } } | ConvertTo-Json -Depth 5 -Compress
-  $bytes = [Text.Encoding]::UTF8.GetBytes($msg)
-  $ws.SendAsync([ArraySegment[byte]]::new($bytes), 'Text', $true, [Threading.CancellationToken]::None).Wait()
-  $buf = [byte[]]::new(1048576); $sb = [Text.StringBuilder]::new()
-  do {
-    $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), [Threading.CancellationToken]::None).Result
-    [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $r.Count))
-  } while (-not $r.EndOfMessage)
-  $ws.Dispose()
-  ($sb.ToString() | ConvertFrom-Json).result.result.value
+function Layout() {
+  Start-Sleep -Milliseconds 1500 # la interfaz anota su disposición cada segundo
+  $line = Get-Content $log -ErrorAction SilentlyContinue | Where-Object { $_ -match ' E2E \{' } | Select-Object -Last 1
+  if (-not $line) { return $null }
+  ($line -replace '^.* E2E ', '') | ConvertFrom-Json
 }
-$layoutJs = @'
-(() => {
-  const c = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, top: b.top, h: b.height }; };
-  const card = (re) => [...document.querySelectorAll('.lib-scroll [data-krea-drag]')].find((e) => re.test((e.textContent || '') + ' ' + (e.getAttribute('title') || '')));
-  const nav = (name) => [...document.querySelectorAll('.nav-item[data-folder-id]')].find((e) => e.getAttribute('title') === name);
-  return JSON.stringify({ dpr: devicePixelRatio, cardA: c(card(/clip[ _]?a(?![a-z])/i)), A: c(nav('A')), B: c(nav('B')), cards: document.querySelectorAll('[data-krea-drag]').length,
-    nav: [...document.querySelectorAll('.nav-item[data-folder-id]')].map((e) => e.getAttribute('title')) });
-})()
-'@
-function Layout() { Eval $layoutJs | ConvertFrom-Json }
 function Screen($p) {
   $pt = New-Object W+POINT; $pt.X = 0; $pt.Y = 0
   [void][W]::ClientToScreen($hwnd, [ref]$pt)
@@ -128,6 +109,7 @@ function Screen($p) {
 $fail = @()
 $L = Layout
 "Disposición: $($L | ConvertTo-Json -Compress)"
+if (-not $L) { Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 20; Shot "$out\0-inicio.png"; throw 'Krea no anotó su disposición' }
 Shot "$out\0-inicio.png"
 if (-not $L.cardA -or -not $L.B) { $fail += 'No se encontró la tarjeta o la carpeta en pantalla' }
 
@@ -164,7 +146,7 @@ if ($L.A -and $L.B) {
 }
 
 Get-ChildItem -Recurse $pack | ForEach-Object { $_.FullName } | Out-File "$out\arbol.txt"
-Get-Content "$env:LOCALAPPDATA\Krea\logs\krea.log" -ErrorAction SilentlyContinue | Out-File "$out\krea.log"
+Get-Content $log -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch ' E2E \{' } | Out-File "$out\krea.log"
 Stop-Process -Id $krea.Id -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $editor.Id -Force -ErrorAction SilentlyContinue
 Get-Content "$out\arbol.txt"

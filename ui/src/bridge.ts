@@ -179,6 +179,26 @@ function installDragOutBridge() {
   window.addEventListener('mouseup', () => (press = null), true);
 }
 
+/** Solo en la prueba automática de Windows (KREA_E2E=1): anota la posición de lo que la prueba arrastra. */
+function installE2eProbe() {
+  void call<boolean>('e2e_mode')
+    .then((on) => {
+      if (!on) return;
+      const c = (el: Element | undefined) => {
+        if (!el) return null;
+        const b = el.getBoundingClientRect();
+        return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
+      };
+      const nav = (name: string) => [...document.querySelectorAll('.nav-item[data-folder-id]')].find((e) => e.getAttribute('title') === name);
+      setInterval(() => {
+        const card = [...document.querySelectorAll('.lib-scroll [data-krea-drag]')].find((e) => /clip[ _]?a(?![a-z])/i.test(e.textContent ?? ''));
+        const layout = { dpr: window.devicePixelRatio, cardA: c(card), A: c(nav('A')), B: c(nav('B')) };
+        void call('log_js', { level: 'info', message: `E2E ${JSON.stringify(layout)}` }).catch(() => undefined);
+      }, 1000);
+    })
+    .catch(() => undefined);
+}
+
 /** Arrastrar una carpeta de la barra lateral: a otra carpeta de Krea (mover) o a otro programa. */
 export function dragFolder(id: number) {
   const c = cats.find((x) => x.id === id);
@@ -522,6 +542,7 @@ async function moveToFolder(ids: number[], folderId: number | null) {
 export let lastMoveReport: import('./lib/v2').OpReport | null = null;
 
 window.krea = api;
+installE2eProbe();
 installDropBridge();
 installDragOutBridge();
 // Datos iniciales que la API necesita (raíz única y carpetas).

@@ -19,7 +19,7 @@ pub type R<T> = std::result::Result<T, Error>;
 
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
-        app_info, app_ready, app_notes, app_open_data_folder, kv_get, kv_set, log_js,
+        app_info, app_ready, app_notes, app_open_data_folder, kv_get, kv_set, log_js, e2e_mode,
         library_query, library_get, library_material, library_counts, library_update, library_set_tags, library_bulk,
         library_reanalyze, library_client_meta, library_mark_used,
         folders_list, folder_create, folder_rename, folder_trash, folder_style, folder_reorder,
@@ -126,6 +126,13 @@ pub fn app_open_data_folder(app: AppHandle, st: State<'_, AppState>) -> R<String
     let p = st.data_dir.display().to_string();
     app.opener().open_path(&p, None::<&str>).map_err(|e| Error::Invalid(e.to_string()))?;
     Ok(p)
+}
+
+/// Prueba automática de arrastre en Windows (CI): con KREA_E2E=1 la interfaz anota en el registro
+/// dónde está cada cosa en pantalla. Sin esa variable no hace nada.
+#[tauri::command]
+pub fn e2e_mode() -> bool {
+    std::env::var("KREA_E2E").map(|v| v == "1").unwrap_or(false)
 }
 
 /// Errores de la interfaz al registro de Krea (%LOCALAPPDATA%\\Krea\\logs\\krea.log), para poder diagnosticarlos.
